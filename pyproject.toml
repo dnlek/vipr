@@ -1,0 +1,28 @@
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes (unused imports, undefined names, etc.)
+    "I",    # isort (import ordering)
+    "UP",   # pyupgrade (modern Python syntax)
+    "B",    # flake8-bugbear (likely bugs and design issues)
+    "C4",   # flake8-comprehensions (cleaner comprehensions)
+    "SIM",  # flake8-simplify
+    "PTH",  # pathlib (prefer Path over os.path)
+    "G",    # flake8-logging-format (lazy % formatting in log calls)
+    "TRY",  # tryceratops (exception handling patterns)
+    "DTZ",  # datetime timezone awareness
+    "RUF",  # ruff-specific rules
+]
+ignore = [
+    "TRY003",  # long messages in exception constructors are fine here
+    "TRY301",  # abstract raise-within-try is readable in our patterns
+    "SIM108",  # ternary vs if/else — prefer readability
+    "T201",    # print() is intentional for the terminal summary output
+    "BLE001",  # broad except is intentional at top-level crash handlers
+    "PLW0603", # global statement is intentional (config reassignment in main)
+]
