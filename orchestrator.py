@@ -828,7 +828,7 @@ def save_task_summary(task: dict, cycles: list[dict], status: str) -> dict:
 
 # ── Task orchestration ────────────────────────────────────────────────────────
 
-def run_task(task: dict, base_branch: str) -> dict:
+def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
     sep = "=" * 62
     log.info("\n%s\nTask [%s]: %s\n%s", sep, task["id"], task["title"], sep)
     branch = f"task/{task['id']}"
@@ -868,7 +868,7 @@ def run_task(task: dict, base_branch: str) -> dict:
             try:
                 gh_push_branch(branch)
                 if pr_number is None:
-                    pr_number, pr_url = gh_create_or_get_pr(branch, base_branch, task)
+                    pr_number, pr_url = gh_create_or_get_pr(branch, pr_base or base_branch, task)
                     log.info("PR: %s", pr_url)
             except subprocess.CalledProcessError as exc:
                 log.warning("GitHub push/PR failed (%s) — falling back to local reviews", exc)
@@ -962,6 +962,11 @@ PR approved when sum <= --threshold (default 15). Max possible: 50.
     # ── Workspace ──
     parser.add_argument("--work-dir", default=".", help="Project directory where code is written")
     parser.add_argument("--base-branch", default="main", help="Git base branch (default: main)")
+    parser.add_argument(
+        "--pr-base", default=None,
+        help="Branch that PRs target (default: same as --base-branch). "
+             "Also configurable as 'pr_base' under [github] in .orchestrator.toml.",
+    )
 
     # ── Model ──
     parser.add_argument("--model", default=DEFAULT_MODEL, help="Ollama model name")
@@ -1022,6 +1027,7 @@ PR approved when sum <= --threshold (default 15). Max possible: 50.
     GITHUB_REPO = args.github_repo or gh_cfg.get("repo", "")
     GITHUB_ISSUE_LABELS = args.issue_labels or gh_cfg.get("issue_labels", [])
     GITHUB_ISSUE_STATE = args.issue_state or gh_cfg.get("issue_state", "open")
+    pr_base = args.pr_base or gh_cfg.get("pr_base") or None
 
     # ── 3. Set remaining globals ──────────────────────────────────────────────
     MODEL = args.model
@@ -1031,8 +1037,10 @@ PR approved when sum <= --threshold (default 15). Max possible: 50.
     using_github = args.tasks is None
 
     log.info(
-        "Config — model: %s | work-dir: %s | git: %s | gh: %s | threshold: %d/50 | max-cycles: %d",
+        "Config — model: %s | work-dir: %s | git: %s | gh: %s | threshold: %d/50 | max-cycles: %d"
+        " | base-branch: %s | pr-base: %s",
         MODEL, WORK_DIR, GIT_CMD, GH_CMD, THRESHOLD, MAX_CYCLES,
+        args.base_branch, pr_base or args.base_branch,
     )
 
     # ── 4. Auto-detect GitHub owner/repo from remote (always, not just for issue mode) ──
@@ -1103,7 +1111,7 @@ PR approved when sum <= --threshold (default 15). Max possible: 50.
     for i, task in enumerate(tasks, 1):
         log.info("\nTask %d/%d", i, len(tasks))
         try:
-            summary = run_task(task, args.base_branch)
+            summary = run_task(task, args.base_branch, pr_base)
             results.append(summary)
         except Exception:
             log.exception("Task %s crashed", task["id"])

@@ -1,0 +1,55 @@
+name: PR Review Status Labeler
+on:
+  pull_request:
+    types: [opened, synchronize, review_requested, review_submitted]
+jobs:
+  update-review-status:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check PR Review Status
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const reviews = await github.rest.pulls.listReviews({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: pr.number
+            });
+            
+            let score = 0;
+            let hasReview = false;
+            let hasApproved = false;
+            let hasChanges = false;
+            
+            for (const review of reviews.data) {
+              hasReview = true;
+              if (review.state === 'APPROVED') { score += 1; hasApproved = true; }
+              else if (review.state === 'CHANGES_REQUESTED') { score -= 1; hasChanges = true; }
+            }
+            
+            let label = 'not-reviewed';
+            if (hasReview) {
+              if (hasApproved && !hasChanges && score >= 1) {
+                label = 'review-passed';
+              } else {
+                label = 'review-no-passing';
+              }
+            }
+            
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: pr.number,
+              labels: [label]
+            });
+            
+            const firstRoundNote = hasReview ? '' : '⚠️ This PR has not been reviewed before the first round of reviews.';
+            const commentBody = `## Review Status\n- **Status**: ${label}\n- **Review Score**: ${score}\n${firstRoundNote}`;
+            
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: pr.number,
+              body: commentBody
+            });
