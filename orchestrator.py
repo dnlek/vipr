@@ -22,7 +22,10 @@ Usage:
 import argparse
 import json
 import logging
+import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -109,6 +112,7 @@ PROJECT_CONTEXT = ""  # loaded from ARCHITECTURE.md and other docs in tasks dir 
 # Git / GitHub globals
 GIT_CMD = "git"
 GH_CMD = "gh"
+USER_SHELL = os.environ.get("SHELL", "/bin/sh")
 GITHUB_OWNER = ""
 GITHUB_REPO = ""
 GITHUB_ISSUE_LABELS: list[str] = []
@@ -153,24 +157,39 @@ def load_config_file(search_dirs: list[Path]) -> dict:
     return {}
 
 
-# ── GitHub / gh CLI helpers ───────────────────────────────────────────────────
+# ── Shell command runner (resolves aliases via interactive shell) ──────────────
 
-def gh_run(args: list[str], check: bool = True) -> subprocess.CompletedProcess:
-    """Run a gh CLI command (uses the configured GH_CMD alias)."""
-    result = subprocess.run([GH_CMD, *args], capture_output=True, text=True)
+def _run(
+    cmd: str,
+    args: list[str],
+    cwd: Path | None = None,
+    check: bool = True,
+) -> subprocess.CompletedProcess:
+    """Run cmd; if not in PATH (e.g. a shell alias), fall back to $SHELL -i -c."""
+    if shutil.which(cmd) is not None:
+        result = subprocess.run([cmd, *args], cwd=cwd, capture_output=True, text=True)
+    else:
+        full = shlex.join([cmd, *args])
+        result = subprocess.run(
+            [USER_SHELL, "-i", "-c", full], cwd=cwd, capture_output=True, text=True
+        )
     if check and result.returncode != 0:
         raise subprocess.CalledProcessError(
-            result.returncode, [GH_CMD, *args], result.stdout, result.stderr
+            result.returncode, cmd, result.stdout, result.stderr
         )
     return result
 
 
+# ── GitHub / gh CLI helpers ───────────────────────────────────────────────────
+
+def gh_run(args: list[str], check: bool = True) -> subprocess.CompletedProcess:
+    """Run a gh CLI command (uses the configured GH_CMD alias)."""
+    return _run(GH_CMD, args, check=check)
+
+
 def detect_github_remote() -> tuple[str, str]:
     """Parse owner and repo from the git remote origin URL. Returns ('', '') on failure."""
-    result = subprocess.run(
-        [GIT_CMD, "remote", "get-url", "origin"],
-        cwd=WORK_DIR, capture_output=True, text=True,
-    )
+    result = _run(GIT_CMD, ["remote", "get-url", "origin"], cwd=WORK_DIR, check=False)
     if result.returncode != 0:
         return "", ""
     url = result.stdout.strip()
@@ -187,7 +206,7 @@ def run_preflight_checks(need_gh: bool) -> None:
     warnings: list[str] = []
 
     # ── git ──
-    r = subprocess.run([GIT_CMD, "--version"], capture_output=True, text=True)
+    r = _run(GIT_CMD, ["--version"], check=False)
     if r.returncode != 0:
         errors.append(
             f"git command not found: '{GIT_CMD}'. "
@@ -198,7 +217,7 @@ def run_preflight_checks(need_gh: bool) -> None:
 
     # ── gh ──
     if need_gh:
-        r = subprocess.run([GH_CMD, "--version"], capture_output=True, text=True)
+        r = _run(GH_CMD, ["--version"], check=False)
         if r.returncode != 0:
             errors.append(
                 f"gh command not found: '{GH_CMD}'. "
@@ -207,7 +226,7 @@ def run_preflight_checks(need_gh: bool) -> None:
         else:
             log.info("gh OK: %s", r.stdout.splitlines()[0].strip())
 
-        r = subprocess.run([GH_CMD, "auth", "status"], capture_output=True, text=True)
+        r = _run(GH_CMD, ["auth", "status"], check=False)
         if r.returncode != 0:
             errors.append(
                 f"gh is not authenticated (run: {GH_CMD} auth login).\n"
@@ -217,10 +236,7 @@ def run_preflight_checks(need_gh: bool) -> None:
             log.info("gh auth: OK")
 
     # ── remote origin ──
-    r = subprocess.run(
-        [GIT_CMD, "remote", "get-url", "origin"],
-        cwd=WORK_DIR, capture_output=True, text=True,
-    )
+    r = _run(GIT_CMD, ["remote", "get-url", "origin"], cwd=WORK_DIR, check=False)
     if r.returncode != 0:
         warnings.append(
             "No 'origin' remote configured. Branches stay local. "
@@ -230,10 +246,7 @@ def run_preflight_checks(need_gh: bool) -> None:
         log.info("origin: %s", r.stdout.strip())
 
     # ── working tree ──
-    r = subprocess.run(
-        [GIT_CMD, "status", "--porcelain"],
-        cwd=WORK_DIR, capture_output=True, text=True,
-    )
+    r = _run(GIT_CMD, ["status", "--porcelain"], cwd=WORK_DIR, check=False)
     if r.stdout.strip():
         warnings.append("Working tree has uncommitted changes — agent commits may include them")
 
@@ -288,6 +301,130 @@ def fetch_github_issues(
 
     log.info("Fetched %d issue(s) as tasks", len(tasks))
     return tasks
+
+
+# ── GitHub PR helpers ─────────────────────────────────────────────────────────
+
+def github_configured() -> bool:
+    """True when we have enough info to push branches and create PRs."""
+    return bool(GITHUB_OWNER and GITHUB_REPO)
+
+
+def gh_push_branch(branch: str) -> None:
+    log.info("Pushing branch %s to origin...", branch)
+    _run(GIT_CMD, ["push", "-u", "origin", branch], cwd=WORK_DIR)
+
+
+def gh_create_or_get_pr(branch: str, base_branch: str, task: dict) -> tuple[int, str]:
+    """Create a PR for this branch (or return existing). Returns (pr_number, pr_url)."""
+    repo_flag = ["--repo", f"{GITHUB_OWNER}/{GITHUB_REPO}"]
+
+    # Check for existing PR on this branch
+    existing = gh_run(
+        ["pr", "list", "--head", branch, "--json", "number,url", "--limit", "1", *repo_flag],
+        check=False,
+    )
+    if existing.returncode == 0:
+        prs = json.loads(existing.stdout or "[]")
+        if prs:
+            log.info("Found existing PR #%d: %s", prs[0]["number"], prs[0]["url"])
+            return prs[0]["number"], prs[0]["url"]
+
+    # Build PR body — reference the originating issue if present
+    issue_num = task.get("_github_issue_number")
+    close_ref = f"\n\nCloses #{issue_num}" if issue_num else ""
+    body = (
+        f"{task.get('description', task['title'])}"
+        f"{close_ref}\n\n"
+        f"---\n*Automated by overnight orchestrator — model: {MODEL}*"
+    )
+
+    result = gh_run(
+        [
+            "pr", "create",
+            "--title", task["title"],
+            "--body", body,
+            "--base", base_branch,
+            "--head", branch,
+            *repo_flag,
+        ]
+    )
+    pr_url = result.stdout.strip()
+    log.info("Created PR: %s", pr_url)
+
+    m = re.search(r"/pull/(\d+)", pr_url)
+    if not m:
+        raise RuntimeError(f"Could not parse PR number from: {pr_url}")
+    return int(m.group(1)), pr_url
+
+
+def gh_post_comment(pr_number: int, body: str) -> None:
+    repo_flag = ["--repo", f"{GITHUB_OWNER}/{GITHUB_REPO}"]
+    gh_run(["pr", "comment", str(pr_number), "--body", body, *repo_flag])
+
+
+def gh_fetch_pr_comments(pr_number: int) -> str:
+    """Fetch all PR comments as a single formatted string for use as model context."""
+    repo_flag = ["--repo", f"{GITHUB_OWNER}/{GITHUB_REPO}"]
+    result = gh_run(
+        ["pr", "view", str(pr_number), "--json", "comments", *repo_flag],
+        check=False,
+    )
+    if result.returncode != 0:
+        return ""
+    comments = json.loads(result.stdout or "{}").get("comments", [])
+    if not comments:
+        return ""
+    parts = [
+        f"[{c.get('author', {}).get('login', 'reviewer')}]:\n{c['body']}"
+        for c in comments
+    ]
+    return "\n\n---\n\n".join(parts)
+
+
+def format_review_comment(review: dict, cycle: int) -> str:
+    """Format one review perspective as a GitHub PR comment body."""
+    perspective = review.get("perspective", "unknown")
+    role = review.get("role", perspective)
+    score = review.get("score", 0)
+    verdict = review.get("verdict", "unknown")
+    icon = "✅" if verdict == "approve" else "🔄"
+    lines = [
+        f"### [{perspective}] Review — Cycle {cycle} — Score: **{score}/10** — {icon} {verdict}",
+        f"**Role:** {role}",
+        f"**Summary:** {review.get('summary', '')}",
+    ]
+    if review.get("issues"):
+        lines.append("\n**Issues found:**")
+        lines.extend(f"- {i}" for i in review["issues"])
+    if review.get("suggestions"):
+        lines.append("\n**Suggestions:**")
+        lines.extend(f"- {s}" for s in review["suggestions"])
+    return "\n".join(lines)
+
+
+def format_cycle_summary_comment(cycle: int, reviews: list[dict], total: int) -> str:
+    """Format a cycle summary table as a GitHub PR comment body."""
+    max_score = len(reviews) * 10
+    approvals = sum(1 for r in reviews if r.get("verdict") == "approve")
+    rows = "\n".join(
+        f"| {r.get('perspective', '?')} | {r.get('score', 0)}/10 "
+        f"| {'✅' if r.get('verdict') == 'approve' else '🔄'} {r.get('verdict', '?')} |"
+        for r in reviews
+    )
+    status = (
+        f"✅ **APPROVED** — score {total}/{max_score} ≤ threshold {THRESHOLD}"
+        if total <= THRESHOLD
+        else f"🔄 **Requesting changes** — score {total}/{max_score} > threshold {THRESHOLD}"
+    )
+    return (
+        f"## Cycle {cycle} Review Summary\n\n"
+        f"| Perspective | Score | Verdict |\n"
+        f"|-------------|-------|---------|\n"
+        f"{rows}\n\n"
+        f"**Approvals:** {approvals}/{len(reviews)}\n\n"
+        f"{status}"
+    )
 
 
 # ── Ollama ────────────────────────────────────────────────────────────────────
@@ -350,17 +487,34 @@ def extract_json(text: str) -> Any:
         return None
 
 
+def ollama_chat_json(messages: list[dict], temperature: float = 0.2) -> Any:
+    """Call ollama_chat and retry once with a strict JSON reminder if parsing fails."""
+    raw = ollama_chat(messages, temperature)
+    result = extract_json(raw)
+    if result is not None:
+        return result
+    # Retry: ask the model to emit only the JSON object
+    log.warning("Response did not parse as JSON — retrying with strict reminder")
+    retry_messages = [
+        *messages,
+        {"role": "assistant", "content": raw},
+        {
+            "role": "user",
+            "content": (
+                "Your response was not valid JSON. "
+                "Reply with ONLY the JSON object — no prose, no markdown, no explanation. "
+                "Start your reply with { and end with }."
+            ),
+        },
+    ]
+    raw2 = ollama_chat(retry_messages, temperature=0.0)
+    return extract_json(raw2)
+
+
 # ── Git helpers ───────────────────────────────────────────────────────────────
 
 def git_run(args: list[str], check: bool = True) -> subprocess.CompletedProcess:
-    result = subprocess.run(
-        [GIT_CMD, *args], cwd=WORK_DIR, capture_output=True, text=True
-    )
-    if check and result.returncode != 0:
-        raise subprocess.CalledProcessError(
-            result.returncode, args, result.stdout, result.stderr
-        )
-    return result
+    return _run(GIT_CMD, args, cwd=WORK_DIR, check=check)
 
 
 def ensure_git_repo() -> None:
@@ -368,21 +522,17 @@ def ensure_git_repo() -> None:
         return
     log.info("Initializing git repo in %s", WORK_DIR)
     # Modern git supports -b; fall back for older versions
-    r = subprocess.run(
-        [GIT_CMD, "init", "-b", "main"], cwd=WORK_DIR, capture_output=True
-    )
+    r = _run(GIT_CMD, ["init", "-b", "main"], cwd=WORK_DIR, check=False)
     if r.returncode != 0:
-        subprocess.run([GIT_CMD, "init"], cwd=WORK_DIR, capture_output=True)
+        _run(GIT_CMD, ["init"], cwd=WORK_DIR, check=False)
     # Set local identity so commits work even without global git config
     for key, val in [
         ("user.email", "agent@overnight.local"),
         ("user.name", "Overnight Agent"),
     ]:
-        existing = subprocess.run(
-            [GIT_CMD, "config", key], cwd=WORK_DIR, capture_output=True
-        )
+        existing = _run(GIT_CMD, ["config", key], cwd=WORK_DIR, check=False)
         if not existing.stdout.strip():
-            subprocess.run([GIT_CMD, "config", "--local", key, val], cwd=WORK_DIR)
+            _run(GIT_CMD, ["config", "--local", key, val], cwd=WORK_DIR, check=False)
     git_run(["commit", "--allow-empty", "-m", "chore: initial commit"])
 
 
@@ -483,36 +633,44 @@ def implement(task: dict) -> dict:
             f"{PROJECT_CONTEXT}\n\n{'─'*60}\n\n{user_msg}"
         )
 
-    raw = ollama_chat(
+    result = ollama_chat_json(
         [
             {"role": "system", "content": IMPL_SYSTEM},
             {"role": "user", "content": user_msg},
         ]
     )
-    result = extract_json(raw)
     if not result or "files" not in result:
         log.warning("Implementation response did not contain parseable JSON — no files generated")
-        return {"files": [], "summary": "parse error", "notes": raw[:1000]}
+        return {"files": [], "summary": "parse error", "notes": ""}
     return result
 
 
-def apply_fixes(task: dict, current_files: list[dict], reviews: list[dict]) -> dict:
+def apply_fixes(
+    task: dict,
+    current_files: list[dict],
+    reviews: list[dict],
+    pr_context: str | None = None,
+) -> dict:
     log.info("Applying fixes from review feedback")
     files_text = "\n\n".join(f"--- {f['path']} ---\n{f['content']}" for f in current_files)
-    review_text = ""
-    for r in reviews:
-        if r.get("verdict") == "approve":
-            continue
-        review_text += (
-            f"\n## {r.get('role', r.get('perspective'))} (score {r.get('score')}/10)\n"
-        )
-        for issue in r.get("issues", []):
-            review_text += f"  Issue: {issue}\n"
-        for sug in r.get("suggestions", []):
-            review_text += f"  Suggestion: {sug}\n"
 
-    if not review_text.strip():
-        review_text = "(all reviewers approved — no changes needed)"
+    if pr_context:
+        # Use raw PR comment text (includes any human comments added to the PR)
+        review_text = f"PR review comments (from GitHub):\n\n{pr_context}"
+    else:
+        review_text = ""
+        for r in reviews:
+            if r.get("verdict") == "approve":
+                continue
+            review_text += (
+                f"\n## {r.get('role', r.get('perspective'))} (score {r.get('score')}/10)\n"
+            )
+            for issue in r.get("issues", []):
+                review_text += f"  Issue: {issue}\n"
+            for sug in r.get("suggestions", []):
+                review_text += f"  Suggestion: {sug}\n"
+        if not review_text.strip():
+            review_text = "(all reviewers approved — no changes needed)"
 
     sep = "─" * 60
     arch_prefix = (
@@ -520,7 +678,7 @@ def apply_fixes(task: dict, current_files: list[dict], reviews: list[dict]) -> d
         if PROJECT_CONTEXT
         else ""
     )
-    raw = ollama_chat(
+    result = ollama_chat_json(
         [
             {"role": "system", "content": FIX_SYSTEM},
             {"role": "user", "content": (
@@ -533,7 +691,6 @@ def apply_fixes(task: dict, current_files: list[dict], reviews: list[dict]) -> d
         ],
         temperature=0.15,
     )
-    result = extract_json(raw)
     if not result or "files" not in result:
         log.warning("Fix response did not parse — returning unchanged files")
         return {"files": current_files, "summary": "parse error"}
@@ -548,7 +705,7 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int) -> dict:
         if PROJECT_CONTEXT
         else ""
     )
-    raw = ollama_chat(
+    result = ollama_chat_json(
         [
             {"role": "system", "content": system},
             {"role": "user", "content": (
@@ -562,7 +719,6 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int) -> dict:
         ],
         temperature=0.3,
     )
-    result = extract_json(raw)
     if not result:
         log.warning("Review parse failed for %s", perspective["name"])
         result = {
@@ -588,7 +744,13 @@ def run_all_reviews(diff: str, task: dict, cycle: int) -> list[dict]:
 
 # ── Persistence ───────────────────────────────────────────────────────────────
 
-def save_cycle(task_id: str, cycle: int, impl: dict, reviews: list[dict]) -> int:
+def save_cycle(
+    task_id: str,
+    cycle: int,
+    impl: dict,
+    reviews: list[dict],
+    save_review_files: bool = True,
+) -> int:
     out = REVIEWS_DIR / task_id / f"cycle-{cycle}"
     out.mkdir(parents=True, exist_ok=True)
 
@@ -602,10 +764,11 @@ def save_cycle(task_id: str, cycle: int, impl: dict, reviews: list[dict]) -> int
             indent=2,
         )
     )
-    for r in reviews:
-        (out / f"review_{r.get('perspective', 'unknown')}.json").write_text(
-            json.dumps(r, indent=2)
-        )
+    if save_review_files:
+        for r in reviews:
+            (out / f"review_{r.get('perspective', 'unknown')}.json").write_text(
+                json.dumps(r, indent=2)
+            )
 
     total = sum(r.get("score", 0) for r in reviews)
     approvals = sum(1 for r in reviews if r.get("verdict") == "approve")
@@ -661,20 +824,25 @@ def run_task(task: dict, base_branch: str) -> dict:
     branch = f"task/{task['id']}"
     create_task_branch(branch, base_branch)
 
+    use_gh = github_configured()
+    pr_number: int | None = None
+    pr_url = ""
+
     cycles: list[dict] = []
     current_files: list[dict] = []
 
     for cycle in range(1, MAX_CYCLES + 1):
         log.info("\n--- Cycle %d/%d ---", cycle, MAX_CYCLES)
 
-        if cycle == 1:
+        if not cycles:
             result = implement(task)
         else:
-            result = apply_fixes(task, current_files, cycles[-1]["reviews"])
+            pr_context = gh_fetch_pr_comments(pr_number) if use_gh and pr_number else None
+            result = apply_fixes(task, current_files, cycles[-1]["reviews"], pr_context=pr_context)
 
         new_files = result.get("files", [])
         if not new_files:
-            log.warning("No files produced in cycle %d — skipping", cycle)
+            log.warning("No files produced in cycle %d — skipping (will retry implement)", cycle)
             continue
 
         current_files = merge_files(current_files, new_files)
@@ -685,17 +853,46 @@ def run_task(task: dict, base_branch: str) -> dict:
             log.info("No file changes detected — stopping early")
             break
 
+        # Push branch and open/update PR
+        if use_gh:
+            try:
+                gh_push_branch(branch)
+                if pr_number is None:
+                    pr_number, pr_url = gh_create_or_get_pr(branch, base_branch, task)
+                    log.info("PR: %s", pr_url)
+            except subprocess.CalledProcessError as exc:
+                log.warning("GitHub push/PR failed (%s) — falling back to local reviews", exc)
+                use_gh = False
+
         diff = get_diff(base_branch)
         log.info("Running code reviews...")
         reviews = run_all_reviews(diff, task, cycle)
 
-        total_score = save_cycle(task["id"], cycle, result, reviews)
+        # Post reviews to PR or save locally
+        total_score = save_cycle(
+            task["id"], cycle, result, reviews, save_review_files=not use_gh
+        )
+
+        if use_gh and pr_number:
+            for review in reviews:
+                gh_post_comment(pr_number, format_review_comment(review, cycle))
+                log.info("  Posted [%s] review to PR #%d", review.get("perspective"), pr_number)
+            gh_post_comment(pr_number, format_cycle_summary_comment(cycle, reviews, total_score))
+
         cycles.append(
             {"cycle": cycle, "total_score": total_score, "reviews": reviews, "sha": sha},
         )
 
         if total_score <= THRESHOLD:
             log.info("Score %d <= threshold %d — PR APPROVED", total_score, THRESHOLD)
+            if use_gh and pr_number:
+                gh_post_comment(
+                    pr_number,
+                    f"## ✅ PR Approved\n\n"
+                    f"Final score: **{total_score}/{len(reviews) * 10}**"
+                    f" ≤ threshold {THRESHOLD}.\n\n"
+                    f"All {cycle} review cycle(s) complete.",
+                )
             return save_task_summary(task, cycles, "good_to_go")
 
         remaining = MAX_CYCLES - cycle
@@ -704,6 +901,16 @@ def run_task(task: dict, base_branch: str) -> dict:
 
     final_score = cycles[-1]["total_score"] if cycles else 999
     status = "good_to_go" if final_score <= THRESHOLD else "needs_work"
+
+    if use_gh and pr_number and status == "needs_work":
+        gh_post_comment(
+            pr_number,
+            f"## ⚠️ Max cycles reached\n\n"
+            f"Final score: **{final_score}/{len(PERSPECTIVES) * 10}**"
+            f" — still above threshold {THRESHOLD}.\n\n"
+            "Manual review required.",
+        )
+
     return save_task_summary(task, cycles, status)
 
 
@@ -818,25 +1025,26 @@ PR approved when sum <= --threshold (default 15). Max possible: 50.
         MODEL, WORK_DIR, GIT_CMD, GH_CMD, THRESHOLD, MAX_CYCLES,
     )
 
-    # ── 4. Pre-flight checks ─────────────────────────────────────────────────
-    try:
-        run_preflight_checks(need_gh=using_github)
-    except RuntimeError:
-        sys.exit(1)
-
-    # ── 5. Auto-detect GitHub owner/repo from remote if still unset ──────────
-    if using_github and (not GITHUB_OWNER or not GITHUB_REPO):
+    # ── 4. Auto-detect GitHub owner/repo from remote (always, not just for issue mode) ──
+    if not GITHUB_OWNER or not GITHUB_REPO:
         detected_owner, detected_repo = detect_github_remote()
         if detected_owner:
             GITHUB_OWNER = GITHUB_OWNER or detected_owner
             GITHUB_REPO = GITHUB_REPO or detected_repo
             log.info("Auto-detected GitHub repo: %s/%s", GITHUB_OWNER, GITHUB_REPO)
-        else:
+        elif using_github:
             log.error(
                 "Cannot detect GitHub owner/repo from remote. "
                 "Set --github-owner and --github-repo, or add 'origin' remote."
             )
             sys.exit(1)
+
+    # ── 5. Pre-flight checks ─────────────────────────────────────────────────
+    need_gh = using_github or github_configured()
+    try:
+        run_preflight_checks(need_gh=need_gh)
+    except RuntimeError:
+        sys.exit(1)
 
     # ── 6. Ollama connectivity ────────────────────────────────────────────────
     if not args.no_check and not check_ollama():
