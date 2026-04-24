@@ -26,8 +26,10 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
@@ -100,6 +102,25 @@ logging.basicConfig(
 )
 log = logging.getLogger(__name__)
 
+# ── Graceful Ctrl+C ───────────────────────────────────────────────────────────
+
+_shutdown = False
+_current_proc: subprocess.Popen | None = None
+
+
+def _sigint_handler(signum: int, frame: object) -> None:
+    global _shutdown
+    _shutdown = True
+    if _current_proc is not None:
+        try:
+            _current_proc.send_signal(signal.SIGINT)
+        except ProcessLookupError:
+            pass
+    raise KeyboardInterrupt
+
+
+signal.signal(signal.SIGINT, _sigint_handler)
+
 # ── Module-level globals (reassigned by main() before any calls) ──────────────
 
 MODEL = DEFAULT_MODEL
@@ -166,13 +187,30 @@ def _run(
     check: bool = True,
 ) -> subprocess.CompletedProcess:
     """Run cmd; if not in PATH (e.g. a shell alias), fall back to $SHELL -i -c."""
+    global _current_proc
     if shutil.which(cmd) is not None:
-        result = subprocess.run([cmd, *args], cwd=cwd, capture_output=True, text=True)
+        full_cmd: list[str] = [cmd, *args]
     else:
-        full = shlex.join([cmd, *args])
-        result = subprocess.run(
-            [USER_SHELL, "-i", "-c", full], cwd=cwd, capture_output=True, text=True
-        )
+        # -i loads aliases; we use Popen + explicit signal forwarding so that
+        # Ctrl+C still terminates the interactive shell rather than leaving it
+        # blocking Python in waitpid.
+        full_cmd = [USER_SHELL, "-i", "-c", shlex.join([cmd, *args])]
+
+    proc = subprocess.Popen(full_cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    _current_proc = proc
+    try:
+        stdout, stderr = proc.communicate()
+    except KeyboardInterrupt:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        raise
+    finally:
+        _current_proc = None
+
+    result = subprocess.CompletedProcess(full_cmd, proc.returncode, stdout, stderr)
     if check and result.returncode != 0:
         raise subprocess.CalledProcessError(
             result.returncode, cmd, result.stdout, result.stderr
@@ -430,22 +468,41 @@ def format_cycle_summary_comment(cycle: int, reviews: list[dict], total: int) ->
 # ── Ollama ────────────────────────────────────────────────────────────────────
 
 def ollama_chat(messages: list[dict], temperature: float = 0.2) -> str:
-    resp = requests.post(
-        f"{OLLAMA_URL}/api/chat",
-        json={
-            "model": MODEL,
-            "messages": messages,
-            "stream": False,
-            "options": {
-                "temperature": temperature,
-                "num_ctx": 32768,
-                "num_predict": 8192,
-            },
-        },
-        timeout=900,  # 15-minute cap; large models can be slow
-    )
-    resp.raise_for_status()
-    return resp.json()["message"]["content"]
+    # Run the blocking request in a daemon thread so SIGINT (Ctrl+C) is
+    # delivered to the main thread even while the socket is waiting.
+    result_holder: list[str | None] = [None]
+    exc_holder: list[BaseException | None] = [None]
+
+    def _call() -> None:
+        try:
+            resp = requests.post(
+                f"{OLLAMA_URL}/api/chat",
+                json={
+                    "model": MODEL,
+                    "messages": messages,
+                    "stream": False,
+                    "options": {
+                        "temperature": temperature,
+                        "num_ctx": 32768,
+                        "num_predict": 8192,
+                    },
+                },
+                timeout=900,  # 15-minute cap; large models can be slow
+            )
+            resp.raise_for_status()
+            result_holder[0] = resp.json()["message"]["content"]
+        except BaseException as exc:
+            exc_holder[0] = exc
+
+    t = threading.Thread(target=_call, daemon=True)
+    t.start()
+    while t.is_alive():
+        t.join(timeout=0.5)
+        if _shutdown:
+            raise KeyboardInterrupt
+    if exc_holder[0] is not None:
+        raise exc_holder[0]
+    return result_holder[0]  # type: ignore[return-value]
 
 
 def check_ollama() -> bool:
@@ -1113,6 +1170,20 @@ PR approved when sum <= --threshold (default 15). Max possible: 50.
         try:
             summary = run_task(task, args.base_branch, pr_base)
             results.append(summary)
+        except KeyboardInterrupt:
+            log.warning("Interrupted — stopping after task %s", task["id"])
+            results.append(
+                {
+                    "task_id": task["id"],
+                    "task_title": task["title"],
+                    "status": "interrupted",
+                    "good_to_go": False,
+                    "cycles_completed": 0,
+                    "final_score": None,
+                    "scores_per_cycle": [],
+                },
+            )
+            break
         except Exception:
             log.exception("Task %s crashed", task["id"])
             results.append(
@@ -1157,4 +1228,7 @@ PR approved when sum <= --threshold (default 15). Max possible: 50.
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)
