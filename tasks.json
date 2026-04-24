@@ -1,0 +1,23 @@
+[
+  {
+    "id": "task-001",
+    "title": "Add user login endpoint",
+    "description": "Create a POST /api/auth/login endpoint that accepts a JSON body {\"email\": string, \"password\": string}. Validate the email format. Compare the password against a bcrypt hash stored in the users table. On success return a signed JWT (HS256, 24h expiry) with {sub: user_id, email}. Return HTTP 401 with {\"error\": \"invalid credentials\"} on failure. Apply rate-limiting: max 5 attempts per IP per minute, return 429 on exceed. Include unit tests covering the happy path, invalid credentials, malformed input, and rate limit hit.",
+    "files": [],
+    "tags": ["backend", "auth", "security"]
+  },
+  {
+    "id": "task-002",
+    "title": "CSV export utility with streaming",
+    "description": "Build a Python module export.py with a function export_to_csv(db_connection, query, output_path: str) that streams query results in batches of 1000 rows to avoid loading all data into memory. Write a gzip-compressed CSV to output_path. Log progress every 5000 rows (row count + elapsed time). Include a CLI entry point: python export.py --query 'SELECT ...' --output out.csv.gz. Handle DB errors gracefully and clean up partial files on failure. Include tests using an in-memory SQLite database.",
+    "files": [],
+    "tags": ["backend", "data", "performance"]
+  },
+  {
+    "id": "task-003",
+    "title": "Retry decorator with exponential back-off",
+    "description": "Implement a @retry(max_attempts=3, base_delay=1.0, exceptions=(Exception,)) decorator in a module retry.py. Use exponential back-off with jitter: delay = base_delay * 2^attempt + random(0, 1). Log each retry attempt at WARNING level including the exception message and attempt number. Raise the final exception if all attempts exhausted. Include a synchronous and an async variant. Write pytest tests covering success on first try, success after retries, exhausted retries, and that only specified exception types trigger retries.",
+    "files": [],
+    "tags": ["backend", "resilience"]
+  }
+]
