@@ -1,0 +1,16 @@
+{
+  "labels": {
+    "not-reviewed": "No reviews submitted yet",
+    "review-no-passing": "Changes requested or insufficient approvals",
+    "review-passed": "Approved with sufficient score"
+  },
+  "score": {
+    "approved": 1,
+    "changes_requested": -1,
+    "commented": 0
+  },
+  "thresholds": {
+    "pass": 1,
+    "fail": 0
+  }
+}
