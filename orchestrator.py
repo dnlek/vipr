@@ -537,7 +537,17 @@ def ensure_git_repo() -> None:
 
 
 def create_task_branch(branch: str, base: str) -> None:
-    git_run(["checkout", base])
+    # Commit any leftover files (review artifacts written after last commit_all)
+    commit_all("chore: commit review artifacts")
+    # Switch to base; if it fails, clean the working tree and force-checkout
+    r = _run(GIT_CMD, ["checkout", base], cwd=WORK_DIR, check=False)
+    if r.returncode != 0:
+        log.warning(
+            "git checkout %s failed: %s — cleaning working tree and retrying",
+            base, (r.stderr or r.stdout).strip(),
+        )
+        _run(GIT_CMD, ["clean", "-fd"], cwd=WORK_DIR, check=False)
+        git_run(["checkout", "-f", base])
     result = git_run(["checkout", "-b", branch], check=False)
     if result.returncode != 0:
         git_run(["checkout", branch])  # branch already exists — reuse it
