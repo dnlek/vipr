@@ -10,9 +10,12 @@ Overnight AI coding agent using Ollama/Qwen.
 
 Reads a task list, implements each task, creates a git branch, runs multi-perspective
 code reviews with scored feedback, iterates up to --max-cycles times, and marks PRs
-as approved when the cumulative review score falls at or below --threshold.
+as approved when the mean per-reviewer score falls at or below --threshold.
 
-Scoring: 0 = no issues, 10 = critical/many issues (lower total = better code).
+Reviewers are selected based on what changed: code → all code-specific reviewers;
+config-only → security + generic; docs/images/empty → generic only.
+
+Scoring: 0 = no issues, 10 = critical/many issues (lower mean = better code).
 
 Usage:
     uv run orchestrator.py --tasks tasks.json --work-dir /path/to/project
@@ -45,7 +48,7 @@ except ImportError:
 OLLAMA_URL = "http://localhost:11434"
 DEFAULT_MODEL = "qwen3.6:35b-a3b-q8_0"
 DEFAULT_MAX_CYCLES = 3
-DEFAULT_THRESHOLD = 15  # total review score ≤ this → approved (lower = better)
+DEFAULT_THRESHOLD = 3.0  # mean per-reviewer score ≤ this → approved (lower = better)
 
 PERSPECTIVES: list[dict[str, str]] = [
     {
@@ -86,6 +89,14 @@ PERSPECTIVES: list[dict[str, str]] = [
         "focus": (
             "API ergonomics, interface clarity, consistency, developer experience, "
             "documentation completeness, backward compatibility"
+        ),
+    },
+    {
+        "name": "generic",
+        "role": "Technical Reviewer",
+        "focus": (
+            "overall change quality, correctness, completeness, whether the change "
+            "achieves its stated purpose, clarity, obvious mistakes or inconsistencies"
         ),
     },
 ]
@@ -444,6 +455,7 @@ def format_review_comment(review: dict, cycle: int) -> str:
 def format_cycle_summary_comment(cycle: int, reviews: list[dict], total: int) -> str:
     """Format a cycle summary table as a GitHub PR comment body."""
     max_score = len(reviews) * 10
+    avg = total / len(reviews) if reviews else 0.0
     approvals = sum(1 for r in reviews if r.get("verdict") == "approve")
     rows = "\n".join(
         f"| {r.get('perspective', '?')} | {r.get('score', 0)}/10 "
@@ -451,12 +463,13 @@ def format_cycle_summary_comment(cycle: int, reviews: list[dict], total: int) ->
         for r in reviews
     )
     status = (
-        f"✅ **APPROVED** — score {total}/{max_score} ≤ threshold {THRESHOLD}"
-        if total <= THRESHOLD
-        else f"🔄 **Requesting changes** — score {total}/{max_score} > threshold {THRESHOLD}"
+        f"✅ **APPROVED** — avg {avg:.1f}/10.0 ≤ threshold {THRESHOLD:.1f}"
+        if avg <= THRESHOLD
+        else f"🔄 **Requesting changes** — avg {avg:.1f}/10.0 > threshold {THRESHOLD:.1f}"
     )
     return (
         f"## Cycle {cycle} Review Summary\n\n"
+        f"Active reviewers: {len(reviews)} | **Avg score: {avg:.1f}/10.0** | Total: {total}/{max_score}\n\n"
         f"| Perspective | Score | Verdict |\n"
         f"|-------------|-------|---------|\n"
         f"{rows}\n\n"
@@ -764,6 +777,42 @@ def apply_fixes(
     return result
 
 
+def classify_diff(diff: str) -> list[dict]:
+    """Return the subset of PERSPECTIVES relevant for this diff."""
+    CODE_EXTS = frozenset({
+        '.py', '.js', '.ts', '.tsx', '.jsx', '.java', '.go',
+        '.rb', '.php', '.c', '.cpp', '.h', '.hpp', '.cs',
+        '.swift', '.kt', '.rs', '.scala', '.lua', '.sh', '.bash',
+    })
+    CONFIG_EXTS = frozenset({'.json', '.yaml', '.yml', '.toml', '.ini', '.cfg', '.env'})
+
+    if diff.strip() in ("(empty diff)", "") or not diff.strip():
+        log.info("Empty diff — using generic reviewer only")
+        return [p for p in PERSPECTIVES if p["name"] == "generic"]
+
+    file_paths = re.findall(r'^\+\+\+ b/(.+)$', diff, re.MULTILINE)
+    if not file_paths:
+        log.info("No changed files detected in diff — using generic reviewer only")
+        return [p for p in PERSPECTIVES if p["name"] == "generic"]
+
+    suffixes = {Path(f).suffix.lower() for f in file_paths}
+    has_code = bool(suffixes & CODE_EXTS)
+    has_config = bool(suffixes & CONFIG_EXTS)
+
+    if not has_code and not has_config:
+        log.info("Docs/images only (%s) — using generic reviewer only", sorted(suffixes))
+        return [p for p in PERSPECTIVES if p["name"] == "generic"]
+
+    if not has_code:
+        log.info("Config-only change — using security + generic reviewers")
+        return [p for p in PERSPECTIVES if p["name"] in {"security", "generic"}]
+
+    code_names = {"security", "architecture", "code_quality", "qa", "design"}
+    active = [p for p in PERSPECTIVES if p["name"] in code_names]
+    log.info("Code changes detected — running %d code reviewers", len(active))
+    return active
+
+
 def run_review(diff: str, task: dict, perspective: dict, cycle: int) -> dict:
     system = REVIEW_SYSTEM.format(role=perspective["role"], name=perspective["name"])
     sep = "─" * 60
@@ -802,7 +851,7 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int) -> dict:
 
 def run_all_reviews(diff: str, task: dict, cycle: int) -> list[dict]:
     reviews = []
-    for p in PERSPECTIVES:
+    for p in classify_diff(diff):
         r = run_review(diff, task, p, cycle)
         log.info("  [%s] score=%s/10  verdict=%s", p["name"], r.get("score"), r.get("verdict"))
         reviews.append(r)
@@ -838,6 +887,7 @@ def save_cycle(
             )
 
     total = sum(r.get("score", 0) for r in reviews)
+    avg = total / len(reviews) if reviews else 0.0
     approvals = sum(1 for r in reviews if r.get("verdict") == "approve")
     (out / "summary.json").write_text(
         json.dumps(
@@ -845,7 +895,9 @@ def save_cycle(
                 "cycle": cycle,
                 "timestamp": datetime.now(UTC).isoformat(),
                 "total_score": total,
+                "avg_score": round(avg, 2),
                 "max_possible": len(reviews) * 10,
+                "reviewer_count": len(reviews),
                 "approvals": f"{approvals}/{len(reviews)}",
                 "scores": {r.get("perspective"): r.get("score") for r in reviews},
                 "verdicts": {r.get("perspective"): r.get("verdict") for r in reviews},
@@ -854,8 +906,9 @@ def save_cycle(
         )
     )
     log.info(
-        "  Cycle %d → total score %d/%d | %d/%d approvals",
+        "  Cycle %d → avg %.1f/10 (total %d/%d) | %d/%d approvals",
         cycle,
+        avg,
         total,
         len(reviews) * 10,
         approvals,
@@ -875,7 +928,9 @@ def save_task_summary(task: dict, cycles: list[dict], status: str) -> dict:
         "completed_at": datetime.now(UTC).isoformat(),
         "cycles_completed": len(cycles),
         "scores_per_cycle": [c["total_score"] for c in cycles],
+        "avg_scores_per_cycle": [round(c.get("avg_score", 0.0), 2) for c in cycles],
         "final_score": cycles[-1]["total_score"] if cycles else None,
+        "final_avg_score": round(cycles[-1].get("avg_score", 0.0), 2) if cycles else None,
         "threshold": THRESHOLD,
     }
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
@@ -939,6 +994,7 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
         total_score = save_cycle(
             task["id"], cycle, result, reviews, save_review_files=not use_gh
         )
+        avg_score = total_score / len(reviews) if reviews else 0.0
 
         if use_gh and pr_number:
             for review in reviews:
@@ -947,34 +1003,39 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
             gh_post_comment(pr_number, format_cycle_summary_comment(cycle, reviews, total_score))
 
         cycles.append(
-            {"cycle": cycle, "total_score": total_score, "reviews": reviews, "sha": sha},
+            {"cycle": cycle, "total_score": total_score, "avg_score": avg_score, "reviews": reviews, "sha": sha},
         )
 
-        if total_score <= THRESHOLD:
-            log.info("Score %d <= threshold %d — PR APPROVED", total_score, THRESHOLD)
+        if avg_score <= THRESHOLD:
+            log.info("Avg score %.1f <= threshold %.1f — PR APPROVED", avg_score, THRESHOLD)
             if use_gh and pr_number:
                 gh_post_comment(
                     pr_number,
                     f"## ✅ PR Approved\n\n"
-                    f"Final score: **{total_score}/{len(reviews) * 10}**"
-                    f" ≤ threshold {THRESHOLD}.\n\n"
+                    f"Avg score: **{avg_score:.1f}/10.0**"
+                    f" ≤ threshold {THRESHOLD:.1f} "
+                    f"(total: {total_score}/{len(reviews) * 10}, {len(reviews)} reviewer(s)).\n\n"
                     f"All {cycle} review cycle(s) complete.",
                 )
             return save_task_summary(task, cycles, "good_to_go")
 
         remaining = MAX_CYCLES - cycle
         suffix = f" — {remaining} cycle(s) remaining" if remaining else " — max cycles reached"
-        log.info("Score %d > %d%s", total_score, THRESHOLD, suffix)
+        log.info("Avg score %.1f > %.1f%s", avg_score, THRESHOLD, suffix)
 
-    final_score = cycles[-1]["total_score"] if cycles else 999
-    status = "good_to_go" if final_score <= THRESHOLD else "needs_work"
+    last_cycle = cycles[-1] if cycles else {}
+    final_score = last_cycle.get("total_score", 999)
+    final_avg = last_cycle.get("avg_score", 999.0)
+    last_reviews = last_cycle.get("reviews", [])
+    status = "good_to_go" if final_avg <= THRESHOLD else "needs_work"
 
     if use_gh and pr_number and status == "needs_work":
         gh_post_comment(
             pr_number,
             f"## ⚠️ Max cycles reached\n\n"
-            f"Final score: **{final_score}/{len(PERSPECTIVES) * 10}**"
-            f" — still above threshold {THRESHOLD}.\n\n"
+            f"Final avg score: **{final_avg:.1f}/10.0**"
+            f" (total: {final_score}/{len(last_reviews) * 10}, {len(last_reviews)} reviewer(s))"
+            f" — still above threshold {THRESHOLD:.1f}.\n\n"
             "Manual review required.",
         )
 
@@ -1006,8 +1067,9 @@ Per-project config (.orchestrator.toml in work-dir or tasks-file dir):
   issue_labels  = ["ai-task"]
   issue_state   = "open"
 
-Scoring: each of 5 reviewers gives 0-10 (0=no issues, 10=critical).
-PR approved when sum <= --threshold (default 15). Max possible: 50.
+Scoring: each reviewer gives 0-10 (0=no issues, 10=critical).
+PR approved when mean per-reviewer score <= --threshold (default 3.0). Max mean: 10.0.
+Reviewers selected by diff content: code→5 reviewers, config-only→2, docs/empty→1 (generic).
         """,
     )
     # ── Task source ──
@@ -1028,8 +1090,8 @@ PR approved when sum <= --threshold (default 15). Max possible: 50.
     # ── Model ──
     parser.add_argument("--model", default=DEFAULT_MODEL, help="Ollama model name")
     parser.add_argument(
-        "--threshold", type=int, default=DEFAULT_THRESHOLD,
-        help=f"Score threshold for auto-approval (default {DEFAULT_THRESHOLD}; lower=stricter)",
+        "--threshold", type=float, default=DEFAULT_THRESHOLD,
+        help=f"Mean per-reviewer score threshold for auto-approval (default {DEFAULT_THRESHOLD}; lower=stricter; max 10.0)",
     )
     parser.add_argument(
         "--max-cycles", type=int, default=DEFAULT_MAX_CYCLES,
@@ -1094,7 +1156,7 @@ PR approved when sum <= --threshold (default 15). Max possible: 50.
     using_github = args.tasks is None
 
     log.info(
-        "Config — model: %s | work-dir: %s | git: %s | gh: %s | threshold: %d/50 | max-cycles: %d"
+        "Config — model: %s | work-dir: %s | git: %s | gh: %s | threshold: %.1f/10.0 (avg) | max-cycles: %d"
         " | base-branch: %s | pr-base: %s",
         MODEL, WORK_DIR, GIT_CMD, GH_CMD, THRESHOLD, MAX_CYCLES,
         args.base_branch, pr_base or args.base_branch,
@@ -1205,8 +1267,8 @@ PR approved when sum <= --threshold (default 15). Max possible: 50.
     print(f"{'='*width}")
     for r in results:
         icon = "✓" if r.get("good_to_go") else "✗"
-        scores = " -> ".join(str(s) for s in r.get("scores_per_cycle", []))
-        score_part = f" | scores: {scores}" if scores else ""
+        avgs = " -> ".join(f"{a:.1f}" for a in r.get("avg_scores_per_cycle", []))
+        score_part = f" | avg scores: {avgs}" if avgs else ""
         print(f"{icon} [{r['task_id']}] {r['task_title']}")
         print(f"    status={r['status']} | cycles={r.get('cycles_completed', 0)}{score_part}")
     approved = sum(1 for r in results if r.get("good_to_go"))
