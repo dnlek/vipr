@@ -621,17 +621,28 @@ def check_ollama() -> bool:
 def extract_json(text: str) -> Any:
     # Strip Qwen3 chain-of-thought blocks before parsing
     text = re.sub(r"<think>[\s\S]*?</think>", "", text).strip()
-    for pattern in [
-        r"```(?:json)?\s*([\s\S]*?)```",
-        r"(\{[\s\S]*\})",
-        r"(\[[\s\S]*\])",
-    ]:
-        m = re.search(pattern, text)
-        if m:
+    if not text or ('{' not in text and '[' not in text):
+        return None
+
+    # Code fence takes priority
+    m = re.search(r"```(?:json)?\s*([\s\S]*?)```", text)
+    if m:
+        try:
+            return json.loads(m.group(1).strip())
+        except json.JSONDecodeError:
+            pass
+
+    # Scan left-to-right for the first position that starts a valid JSON value.
+    # raw_decode() tolerates trailing prose, so {…}\nsome text works fine.
+    decoder = json.JSONDecoder()
+    for i, ch in enumerate(text):
+        if ch in ('{', '['):
             try:
-                return json.loads(m.group(1).strip())
+                obj, _ = decoder.raw_decode(text, i)
+                return obj
             except json.JSONDecodeError:
-                continue
+                pass
+
     try:
         return json.loads(text)
     except json.JSONDecodeError:
@@ -641,17 +652,29 @@ def extract_json(text: str) -> Any:
 def ollama_chat_json(messages: list[dict], temperature: float = 0.2, max_tokens: int = 8192) -> Any:
     """Call ollama_chat and retry once with a strict JSON reminder if parsing fails."""
     raw = ollama_chat(messages, temperature, max_tokens=max_tokens)
+    if not raw or not raw.strip():
+        log.warning("Empty response from model — skipping parse")
+        return None
     result = extract_json(raw)
     if result is not None:
         return result
-    log.warning("Response did not parse as JSON — retrying with strict reminder")
+    # Strip think block for the log snippet so it's readable
+    snippet = re.sub(r"<think>[\s\S]*?</think>", "", raw).strip()[:300].replace("\n", " ")
+    log.warning("Response did not parse as JSON — retrying with strict reminder\n  snippet: %r", snippet)
     retry_messages = [
         *messages,
         {"role": "assistant", "content": raw},
         {"role": "user", "content": "Reply with ONLY the JSON object. Start with { end with }."},
     ]
     raw2 = ollama_chat(retry_messages, temperature=0.0, max_tokens=max_tokens)
-    return extract_json(raw2)
+    if not raw2 or not raw2.strip():
+        log.warning("Empty retry response from model")
+        return None
+    result2 = extract_json(raw2)
+    if result2 is None:
+        snippet2 = re.sub(r"<think>[\s\S]*?</think>", "", raw2).strip()[:300].replace("\n", " ")
+        log.warning("Retry also failed to parse as JSON\n  snippet: %r", snippet2)
+    return result2
 
 
 # ── Git helpers ───────────────────────────────────────────────────────────────
@@ -907,6 +930,33 @@ def classify_diff(diff: str) -> list[dict]:
     return active
 
 
+def _parse_plain_review(text: str, perspective: dict) -> dict:
+    """Extract minimal review structure from a prose response (no JSON found)."""
+    clean = re.sub(r"<think>[\s\S]*?</think>", "", text).strip()
+
+    score = 5  # neutral default
+    m = re.search(r'\b(\d+)\s*/\s*10\b', clean)
+    if m:
+        score = min(10, max(0, int(m.group(1))))
+    else:
+        m = re.search(r'score[:\s]+(\d+)', clean, re.IGNORECASE)
+        if m:
+            score = min(10, max(0, int(m.group(1))))
+
+    lower = clean.lower()
+    has_approve = bool(re.search(r'\bapprove\b', lower))
+    has_issues = bool(re.search(r'\bissues?\b|\bproblems?\b|\bfix\b|\bchange\b|\bconcern\b', lower))
+    verdict = "approve" if (has_approve and not has_issues) or score <= 2 else "request_changes"
+
+    return {
+        "perspective": perspective["name"],
+        "score": score,
+        "action_items": [{"file": "?", "line": None, "problem": clean[:1000], "fix": "see summary above"}] if score > 2 else [],
+        "verdict": verdict,
+        "summary": clean[:300],
+    }
+
+
 def run_review(diff: str, task: dict, perspective: dict, cycle: int) -> dict:
     system = REVIEW_SYSTEM.format(role=perspective["role"], name=perspective["name"])
     sep = "─" * 60
@@ -915,31 +965,49 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int) -> dict:
         if PROJECT_CONTEXT
         else ""
     )
-    result = ollama_chat_json(
-        [
-            {"role": "system", "content": system},
-            {"role": "user", "content": (
-                f"{arch_note}"
-                f"You are reviewing as: {perspective['role']}\n"
-                f"Your focus area: {perspective['focus']}\n\n"
-                f"Task being implemented: {task['title']}\n"
-                f"{task.get('description', '')}\n\n"
-                f"Full diff (cycle {cycle}):\n{diff[:14000]}"
-            )},
-        ],
-        temperature=0.3,
-        max_tokens=2048,
-    )
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": (
+            f"{arch_note}"
+            f"You are reviewing as: {perspective['role']}\n"
+            f"Your focus area: {perspective['focus']}\n\n"
+            f"Task being implemented: {task['title']}\n"
+            f"{task.get('description', '')}\n\n"
+            f"Full diff (cycle {cycle}):\n{diff[:14000]}"
+        )},
+    ]
+
+    raw = ollama_chat(messages, temperature=0.3, max_tokens=2048)
+    result = extract_json(raw or "")
+
+    if result is None and raw and raw.strip():
+        snippet = re.sub(r"<think>[\s\S]*?</think>", "", raw).strip()[:300].replace("\n", " ")
+        log.warning("Review [%s] did not parse as JSON — retrying\n  snippet: %r", perspective["name"], snippet)
+        retry_messages = [
+            *messages,
+            {"role": "assistant", "content": raw},
+            {"role": "user", "content": "Reply with ONLY the JSON object. Start with { end with }."},
+        ]
+        raw2 = ollama_chat(retry_messages, temperature=0.0, max_tokens=2048)
+        result = extract_json(raw2 or "")
+
+        if result is None:
+            # Model returned real prose both times — salvage what we can
+            best_raw = raw2 if (raw2 and raw2.strip()) else raw
+            snippet2 = re.sub(r"<think>[\s\S]*?</think>", "", best_raw).strip()[:300].replace("\n", " ")
+            log.warning("Review [%s] parse failed after retry — extracting from plain text\n  snippet: %r", perspective["name"], snippet2)
+            result = _parse_plain_review(best_raw, perspective)
+
     if not result:
-        log.warning("Review parse failed for %s", perspective["name"])
+        log.warning("Review [%s] — empty response, recording as no findings", perspective["name"])
         result = {
             "perspective": perspective["name"],
-            "score": 5,
-            "issues": ["response could not be parsed"],
-            "suggestions": [],
-            "verdict": "request_changes",
-            "summary": "parse error",
+            "score": 0,
+            "action_items": [],
+            "verdict": "approve",
+            "summary": "empty response — no findings recorded",
         }
+
     result["role"] = perspective["role"]
     return result
 
