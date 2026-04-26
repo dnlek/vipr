@@ -142,6 +142,16 @@ REVIEWS_DIR = Path("reviews")
 MAX_CYCLES = DEFAULT_MAX_CYCLES
 THRESHOLD = DEFAULT_THRESHOLD
 PROJECT_CONTEXT = ""  # loaded from ARCHITECTURE.md and other docs in tasks dir / work dir
+CHECKS_CFG: dict = {}  # pre-push lint/test commands from .orchestrator.toml [checks]
+
+# Semantic index globals
+EMBED_MODEL = "nomic-embed-text"
+EMBED_BATCH_SIZE = 32
+EMBED_AVAILABLE = False  # True once the project index is successfully built
+# path → [(chunk_text, embedding, start_line, end_line), ...]
+PROJECT_INDEX: dict[str, list[tuple[str, list[float], int, int]]] = {}
+# [(source_filename, chunk_text, embedding), ...]
+DOC_CHUNKS: list[tuple[str, str, list[float]]] = []
 
 # Git / GitHub globals
 GIT_CMD = "git"
@@ -156,23 +166,28 @@ SKIP_LABELS: frozenset[str] = frozenset({"wontfix", "invalid", "question"})
 
 # ── Project documentation loader ──────────────────────────────────────────────
 
-DOC_FILES = ["ARCHITECTURE.md", "MANIFESTO.md", "CONTRIBUTING.md", "DECISIONS.md"]
+DOC_FILES = ["ARCHITECTURE.md", "MANIFESTO.md", "CONTRIBUTING.md", "DECISIONS.md", "README.md"]
 
 
-def load_project_docs(tasks_path: Path, work_dir: Path) -> str:
-    """Read architecture and design docs, injected into every agent prompt."""
-    docs = []
+def load_project_docs(
+    tasks_path: Path, work_dir: Path,
+) -> tuple[str, list[tuple[str, str]]]:
+    """Read architecture and design docs. Returns (concatenated_text, [(name, text), ...])."""
+    docs: list[str] = []
+    raw: list[tuple[str, str]] = []
     seen: set[Path] = set()
     for search_dir in [tasks_path.parent.resolve(), work_dir]:
         for name in DOC_FILES:
             p = (search_dir / name).resolve()
             if p not in seen and p.exists():
                 seen.add(p)
-                docs.append(f"=== {name} ===\n{p.read_text()}")
+                text = p.read_text()
+                raw.append((name, text))
+                docs.append(f"=== {name} ===\n{text}")
                 log.info("Loaded project doc: %s", p)
     if not docs:
         log.info("No project docs found (ARCHITECTURE.md etc.) — proceeding without context")
-    return "\n\n".join(docs)
+    return "\n\n".join(docs), raw
 
 
 # ── Project config file (.orchestrator.toml) ──────────────────────────────────
@@ -312,6 +327,38 @@ def run_preflight_checks(need_gh: bool) -> None:
         for e in errors:
             log.error("Pre-flight FAILED: %s", e)
         raise RuntimeError(f"{len(errors)} pre-flight check(s) failed — see above")
+
+
+def _refresh_task_queue(
+    using_github: bool,
+    tasks_path: Path | None,
+    completed_ids: set[str],
+    only: list[str] | None,
+) -> list[dict]:
+    """Re-fetch tasks from source and return those not yet completed."""
+    try:
+        if using_github:
+            fresh = fetch_github_issues(
+                labels=GITHUB_ISSUE_LABELS or None,
+                state=GITHUB_ISSUE_STATE,
+            )
+        elif tasks_path:
+            fresh = json.loads(tasks_path.read_text())
+        else:
+            return []
+    except Exception as exc:
+        log.warning("Task refresh failed: %s — keeping current queue", exc)
+        return []
+
+    remaining = [t for t in fresh if t["id"] not in completed_ids]
+    if only:
+        remaining = [t for t in remaining if t["id"] in only]
+    if using_github:
+        remaining.sort(key=lambda t: (
+            0 if "bug" in t.get("tags", []) else 1,
+            t.get("_github_issue_number", 0),
+        ))
+    return remaining
 
 
 def fetch_github_issues(
@@ -630,6 +677,20 @@ def check_ollama() -> bool:
 
 # ── JSON extraction ───────────────────────────────────────────────────────────
 
+def _log_thinking(raw: str, tag: str = "") -> None:
+    """Log the <think> block from a Qwen3 response if one is present."""
+    m = re.search(r"<think>([\s\S]*?)</think>", raw or "")
+    if not m:
+        return
+    thinking = m.group(1).strip()
+    if not thinking:
+        return
+    prefix = f"[{tag}] " if tag else ""
+    body = thinking[:2000]
+    suffix = f"\n  ... (+{len(thinking) - 2000} chars)" if len(thinking) > 2000 else ""
+    log.info("  %sThinking (%d chars):\n%s%s", prefix, len(thinking), body, suffix)
+
+
 def extract_json(text: str) -> Any:
     # Strip Qwen3 chain-of-thought blocks before parsing
     text = re.sub(r"<think>[\s\S]*?</think>", "", text).strip()
@@ -661,18 +722,29 @@ def extract_json(text: str) -> Any:
         return None
 
 
-def ollama_chat_json(messages: list[dict], temperature: float = 0.2, max_tokens: int = 8192) -> Any:
+def ollama_chat_json(messages: list[dict], temperature: float = 0.2, max_tokens: int = 32768) -> Any:
     """Call ollama_chat and retry once with a strict JSON reminder if parsing fails."""
     raw = ollama_chat(messages, temperature, max_tokens=max_tokens)
     if not raw or not raw.strip():
         log.warning("Empty response from model — skipping parse")
         return None
+    _log_thinking(raw)
+    clean = re.sub(r"<think>[\s\S]*?</think>", "", raw).strip()
+    log.info("  Response: %d chars (clean: %d)", len(raw), len(clean))
     result = extract_json(raw)
     if result is not None:
         return result
-    # Strip think block for the log snippet so it's readable
-    snippet = re.sub(r"<think>[\s\S]*?</think>", "", raw).strip()[:300].replace("\n", " ")
-    log.warning("Response did not parse as JSON — retrying with strict reminder\n  snippet: %r", snippet)
+    snippet = clean[:300].replace("\n", " ")
+    # Log the specific JSON error position to help diagnose failures
+    try:
+        json.loads(clean)
+    except json.JSONDecodeError as exc:
+        log.warning(
+            "Response did not parse as JSON (line %d col %d: %s) — retrying\n  snippet: %r",
+            exc.lineno, exc.colno, exc.msg, snippet,
+        )
+    else:
+        log.warning("Response did not parse as JSON — retrying with strict reminder\n  snippet: %r", snippet)
     retry_messages = [
         *messages,
         {"role": "assistant", "content": raw},
@@ -715,9 +787,12 @@ def ensure_git_repo() -> None:
 
 
 def create_task_branch(branch: str, base: str) -> None:
-    # Commit any leftover files (review artifacts written after last commit_all)
     commit_all("chore: commit review artifacts")
-    # Switch to base; if it fails, clean the working tree and force-checkout
+    fetch_r = _run(GIT_CMD, ["fetch", "origin", base], cwd=WORK_DIR, check=False)
+    if fetch_r.returncode == 0:
+        log.info("Fetched origin/%s", base)
+    else:
+        log.warning("Could not fetch origin/%s — using local branch as-is", base)
     r = _run(GIT_CMD, ["checkout", base], cwd=WORK_DIR, check=False)
     if r.returncode != 0:
         log.warning(
@@ -726,9 +801,12 @@ def create_task_branch(branch: str, base: str) -> None:
         )
         _run(GIT_CMD, ["clean", "-fd"], cwd=WORK_DIR, check=False)
         git_run(["checkout", "-f", base])
+    elif fetch_r.returncode == 0:
+        _run(GIT_CMD, ["reset", "--hard", f"origin/{base}"], cwd=WORK_DIR, check=False)
+        log.info("Reset %s to origin/%s", base, base)
     result = git_run(["checkout", "-b", branch], check=False)
     if result.returncode != 0:
-        git_run(["checkout", branch])  # branch already exists — reuse it
+        git_run(["checkout", branch])
     log.info("Branch: %s", branch)
 
 
@@ -761,6 +839,269 @@ def merge_files(base: list[dict], updates: list[dict]) -> list[dict]:
     for f in updates:
         index[f["path"]] = f
     return list(index.values())
+
+
+# ── RAG helpers ───────────────────────────────────────────────────────────────
+
+def _tokenize_for_rag(text: str) -> list[str]:
+    return re.findall(r'[a-zA-Z0-9_]+', text.lower())
+
+
+def rag_retrieve(
+    query: str,
+    files: list[tuple[str, str]],
+    top_k: int = 10,
+    chunk_lines: int = 50,
+) -> list[tuple[str, str, int, int]]:
+    """Return top-K relevant chunks from files scored by term overlap with query.
+
+    Each result is (path, chunk_text, start_line, end_line).
+    """
+    query_terms = set(_tokenize_for_rag(query))
+    candidates: list[tuple[str, str, float, int, int]] = []
+    for path, content in files:
+        lines = content.splitlines()
+        for i in range(0, max(1, len(lines)), chunk_lines):
+            chunk_slice = lines[i:i + chunk_lines]
+            chunk = "\n".join(chunk_slice)
+            if not chunk.strip():
+                continue
+            chunk_terms = _tokenize_for_rag(chunk)
+            overlap = len(query_terms & set(chunk_terms))
+            score = overlap / (len(chunk_terms) + 1)
+            candidates.append((path, chunk, score, i, i + len(chunk_slice) - 1))
+    if not candidates:
+        return []
+    candidates.sort(key=lambda x: x[2], reverse=True)
+    seen: set[tuple[str, int]] = set()
+    result: list[tuple[str, str, int, int]] = []
+    for path, chunk, _score, start, end in candidates:
+        if (path, start) not in seen:
+            seen.add((path, start))
+            result.append((path, chunk, start, end))
+            if len(result) >= top_k:
+                break
+    return result
+
+
+# ── Pre-push checks ───────────────────────────────────────────────────────────
+
+def run_pre_push_checks() -> None:
+    """Run configured lint/test commands before pushing. Logs results; never blocks the push."""
+    if not CHECKS_CFG:
+        return
+    for name, cmd in CHECKS_CFG.items():
+        log.info("Pre-push %s: %s", name, cmd)
+        r = subprocess.run(
+            cmd, shell=True, cwd=WORK_DIR,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        if r.returncode == 0:
+            log.info("  %s passed", name)
+        else:
+            out = (r.stdout or "").strip()[:800]
+            log.warning("  %s FAILED (rc=%d):\n%s", name, r.returncode, out)
+
+
+# ── Semantic index ────────────────────────────────────────────────────────────
+
+# Extensions excluded from project indexing (binaries, media, generated assets)
+_SKIP_EXTENSIONS = frozenset({
+    '.png', '.jpg', '.jpeg', '.gif', '.svg', '.ico', '.webp', '.bmp', '.tiff',
+    '.zip', '.tar', '.gz', '.bz2', '.bin', '.exe', '.dll', '.so', '.dylib',
+    '.woff', '.woff2', '.ttf', '.eot', '.otf',
+    '.mp4', '.mp3', '.wav', '.pdf', '.mov', '.avi',
+    '.lock', '.snap', '.map',
+    '.pyc', '.pyo', '.class',
+})
+_MAX_FILE_BYTES = 100_000  # skip files larger than 100 KB (minified JS, generated, etc.)
+
+
+def ollama_embed_batch(texts: list[str]) -> list[list[float]]:
+    resp = requests.post(
+        f"{OLLAMA_URL}/api/embed",
+        json={"model": EMBED_MODEL, "input": texts},
+        timeout=120,
+    )
+    resp.raise_for_status()
+    return resp.json()["embeddings"]
+
+
+def cosine_sim(a: list[float], b: list[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b, strict=False))
+    na = sum(x * x for x in a) ** 0.5
+    nb = sum(x * x for x in b) ** 0.5
+    return dot / (na * nb) if na and nb else 0.0
+
+
+def _embed_with_progress(texts: list[str], label: str = "") -> list[list[float]]:
+    """Embed texts in batches with progress logging. Returns [] on failure."""
+    results: list[list[float]] = []
+    total = len(texts)
+    tag = f"[{label}] " if label else ""
+    for i in range(0, total, EMBED_BATCH_SIZE):
+        batch = texts[i:i + EMBED_BATCH_SIZE]
+        try:
+            results.extend(ollama_embed_batch(batch))
+        except Exception as exc:
+            log.warning("  %sEmbedding failed: %s — falling back to BM25/full context", tag, exc)
+            return []
+        done = min(i + EMBED_BATCH_SIZE, total)
+        if done == total or done % (EMBED_BATCH_SIZE * 8) == 0:
+            log.info("  %s%d/%d embedded", tag, done, total)
+    return results
+
+
+def _chunk_by_heading(text: str, source: str, max_chars: int = 1800) -> list[tuple[str, str]]:
+    """Split markdown text into (source, chunk) pairs by heading boundaries."""
+    sections = re.split(r'(?m)^(?=#{1,3} )', text)
+    result: list[tuple[str, str]] = []
+    for sec in sections:
+        sec = sec.strip()
+        if not sec:
+            continue
+        if len(sec) <= max_chars:
+            result.append((source, sec))
+        else:
+            lines = sec.splitlines()
+            buf: list[str] = []
+            buf_len = 0
+            for line in lines:
+                if buf_len + len(line) > max_chars and buf:
+                    result.append((source, "\n".join(buf)))
+                    buf, buf_len = [line], len(line)
+                else:
+                    buf.append(line)
+                    buf_len += len(line)
+            if buf:
+                result.append((source, "\n".join(buf)))
+    return result
+
+
+def _get_project_files() -> list[Path]:
+    """Return git-tracked text files in WORK_DIR, respecting .gitignore."""
+    r = _run(GIT_CMD, ["ls-files"], cwd=WORK_DIR, check=False)
+    if r.returncode != 0:
+        return []
+    paths = []
+    for line in r.stdout.splitlines():
+        p = WORK_DIR / line.strip()
+        if (
+            p.suffix.lower() not in _SKIP_EXTENSIONS
+            and p.is_file()
+            and p.stat().st_size <= _MAX_FILE_BYTES
+        ):
+            paths.append(p)
+    return paths
+
+
+def build_project_index() -> None:
+    """Index all git-tracked source files in WORK_DIR using semantic embeddings."""
+    global PROJECT_INDEX, EMBED_AVAILABLE
+    files = _get_project_files()
+    if not files:
+        log.info("Semantic index: no indexable files found")
+        return
+    log.info("Building semantic project index: %d file(s)...", len(files))
+
+    doc_names = frozenset(DOC_FILES)
+    all_chunks: list[tuple[str, str, int, int]] = []
+    for p in files:
+        if p.name in doc_names:
+            continue  # doc files are indexed separately by build_doc_index
+        try:
+            content = p.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        rel = str(p.relative_to(WORK_DIR))
+        lines = content.splitlines()
+        for i in range(0, max(1, len(lines)), 50):
+            chunk_slice = lines[i:i + 50]
+            chunk = "\n".join(chunk_slice)
+            if chunk.strip():
+                all_chunks.append((rel, chunk, i, i + len(chunk_slice) - 1))
+
+    log.info("  %d chunks across %d file(s) — embedding...", len(all_chunks), len(files))
+    embeddings = _embed_with_progress([c[1] for c in all_chunks])
+    if not embeddings:
+        return
+
+    for (path, chunk, start, end), emb in zip(all_chunks, embeddings, strict=True):
+        PROJECT_INDEX.setdefault(path, []).append((chunk, emb, start, end))
+    EMBED_AVAILABLE = True
+    log.info("  Project index ready: %d files, %d chunks", len(PROJECT_INDEX), len(all_chunks))
+
+
+def build_doc_index(raw_docs: list[tuple[str, str]]) -> None:
+    """Build semantic index over project documentation chunks."""
+    global DOC_CHUNKS
+    if not raw_docs:
+        return
+    all_chunks: list[tuple[str, str]] = []
+    for source, text in raw_docs:
+        all_chunks.extend(_chunk_by_heading(text, source))
+    if not all_chunks:
+        return
+    log.info("Building doc index: %d chunk(s) from %d file(s)...", len(all_chunks), len(raw_docs))
+    embeddings = _embed_with_progress([c[1] for c in all_chunks], label="docs")
+    if not embeddings:
+        return
+    DOC_CHUNKS = [(src, chunk, emb) for (src, chunk), emb in zip(all_chunks, embeddings, strict=True)]
+    log.info("  Doc index ready: %d chunks", len(DOC_CHUNKS))
+
+
+def semantic_retrieve(
+    query: str,
+    restrict_to: list[str] | None = None,
+    top_k: int = 10,
+) -> list[tuple[str, str, int, int]]:
+    """Semantic search over PROJECT_INDEX. restrict_to limits search to those file paths."""
+    if not PROJECT_INDEX:
+        return []
+    try:
+        query_emb = ollama_embed_batch([query])[0]
+    except Exception as exc:
+        log.warning("  semantic_retrieve embed failed: %s", exc)
+        return []
+    search_space = (
+        {k: v for k, v in PROJECT_INDEX.items() if k in restrict_to}
+        if restrict_to else PROJECT_INDEX
+    )
+    scored: list[tuple[float, str, str, int, int]] = []
+    for path, chunks in search_space.items():
+        for chunk, emb, start, end in chunks:
+            scored.append((cosine_sim(query_emb, emb), path, chunk, start, end))
+    scored.sort(reverse=True)
+    return [(p, c, s, e) for _, p, c, s, e in scored[:top_k]]
+
+
+DOC_RETRIEVE_TOP_K = 3
+DOC_RETRIEVE_MIN_SCORE = 0.4  # drop sections below this cosine similarity
+
+
+def doc_retrieve(query: str) -> str:
+    """Return the most relevant doc sections for query, or full PROJECT_CONTEXT as fallback."""
+    if not DOC_CHUNKS:
+        return PROJECT_CONTEXT
+    try:
+        query_emb = ollama_embed_batch([query])[0]
+    except Exception:
+        return PROJECT_CONTEXT
+    scored = sorted(
+        ((cosine_sim(query_emb, emb), src, chunk) for src, chunk, emb in DOC_CHUNKS),
+        reverse=True,
+    )
+    selected = [
+        (score, src, chunk)
+        for score, src, chunk in scored[:DOC_RETRIEVE_TOP_K]
+        if score >= DOC_RETRIEVE_MIN_SCORE
+    ]
+    if not selected:
+        return ""
+    scores_str = "/".join(f"{s:.2f}" for s, _, _ in selected)
+    log.info("  doc_retrieve: %d/%d sections (scores: %s)", len(selected), len(scored), scores_str)
+    parts = [f"=== {src} ===\n{chunk}" for _, src, chunk in selected]
+    return "\n\n".join(parts)
 
 
 # ── Prompt templates ──────────────────────────────────────────────────────────
@@ -819,19 +1160,42 @@ Rules:
 
 def implement(task: dict) -> dict:
     log.info("Implementing: %s", task["title"])
+    query = f"{task['title']}\n{task['description']}"
+
+    restrict = task.get("files") or None
+    if EMBED_AVAILABLE:
+        log.info("  Semantic retrieval (scope: %s)...", "task files" if restrict else "all files")
+        retrieved = semantic_retrieve(query, restrict_to=restrict)
+    else:
+        raw_files: list[tuple[str, str]] = []
+        for fp in task.get("files", []):
+            p = WORK_DIR / fp
+            if p.exists():
+                raw_files.append((fp, p.read_text()))
+        log.info("  BM25 retrieval over %d file(s)...", len(raw_files))
+        retrieved = rag_retrieve(query, raw_files) if raw_files else []
+
+    doc_ctx = doc_retrieve(query)
+    ctx_parts = [
+        f"task.title [{len(task['title'])}]",
+        f"task.description [{len(task['description'])}]",
+    ]
+    if doc_ctx:
+        ctx_parts.insert(0, f"architecture [{len(doc_ctx)}]")
     context_blocks = ""
-    for fp in task.get("files", []):
-        p = WORK_DIR / fp
-        if p.exists():
-            context_blocks += f"\n\n--- {fp} (existing) ---\n{p.read_text()}"
+    for path, chunk, start, end in retrieved:
+        ctx_parts.append(f"{path}:L{start}-{end} [{len(chunk)}]")
+        context_blocks += f"\n\n--- {path} (lines {start}-{end}) ---\n{chunk}"
+    log.info("  Context: %s", ", ".join(ctx_parts))
+    log.info("  Calling model (%s)...", MODEL)
 
     user_msg = f"Task: {task['title']}\n\n{task['description']}"
     if context_blocks:
-        user_msg += f"\n\nExisting files for context:{context_blocks}"
-    if PROJECT_CONTEXT:
+        user_msg += f"\n\nRelevant file sections (RAG-retrieved):{context_blocks}"
+    if doc_ctx:
         user_msg = (
             f"PROJECT ARCHITECTURE AND CONSTRAINTS (read carefully and follow strictly):\n"
-            f"{PROJECT_CONTEXT}\n\n{'─'*60}\n\n{user_msg}"
+            f"{doc_ctx}\n\n{'─'*60}\n\n{user_msg}"
         )
 
     result = ollama_chat_json(
@@ -841,8 +1205,9 @@ def implement(task: dict) -> dict:
         ]
     )
     if not result or "files" not in result:
-        log.info("Implementation returned no files — skipping cycle")
+        log.info("  Implementation returned no files — skipping cycle")
         return {"files": [], "summary": "parse error", "notes": ""}
+    log.info("  Done: %d file(s) — %s", len(result.get("files", [])), result.get("summary", ""))
     return result
 
 
@@ -882,11 +1247,24 @@ def apply_fixes(
         review_text += f"\n\nAdditional human reviewer comments (address these too):\n{pr_context}"
 
     sep = "─" * 60
+    doc_ctx = doc_retrieve(f"{task['title']}\n{task.get('description', '')}")
     arch_prefix = (
-        f"PROJECT ARCHITECTURE AND CONSTRAINTS (follow strictly):\n{PROJECT_CONTEXT}\n\n{sep}\n\n"
-        if PROJECT_CONTEXT
+        f"PROJECT ARCHITECTURE AND CONSTRAINTS (follow strictly):\n{doc_ctx}\n\n{sep}\n\n"
+        if doc_ctx
         else ""
     )
+
+    ctx_parts = [
+        f"task.title [{len(task['title'])}]",
+        f"review_text [{len(review_text)}]",
+    ]
+    if doc_ctx:
+        ctx_parts.insert(0, f"architecture [{len(doc_ctx)}]")
+    for f in current_files:
+        ctx_parts.append(f"{f['path']} [{len(f['content'])}]")
+    log.info("  Context: %s", ", ".join(ctx_parts))
+    log.info("  Calling model (%s)...", MODEL)
+
     result = ollama_chat_json(
         [
             {"role": "system", "content": FIX_SYSTEM},
@@ -901,8 +1279,9 @@ def apply_fixes(
         temperature=0.15,
     )
     if not result or "files" not in result:
-        log.warning("Fix response did not parse — returning unchanged files")
+        log.warning("  Fix response did not parse — returning unchanged files")
         return {"files": current_files, "summary": "parse error"}
+    log.info("  Done: %d file(s) updated — %s", len(result.get("files", [])), result.get("summary", ""))
     return result
 
 
@@ -972,9 +1351,10 @@ def _parse_plain_review(text: str, perspective: dict) -> dict:
 def run_review(diff: str, task: dict, perspective: dict, cycle: int) -> dict:
     system = REVIEW_SYSTEM.format(role=perspective["role"], name=perspective["name"])
     sep = "─" * 60
+    doc_ctx = doc_retrieve(f"{perspective['focus']}\n{task['title']}")
     arch_note = (
-        f"PROJECT ARCHITECTURE (verify the diff conforms to this):\n{PROJECT_CONTEXT}\n\n{sep}\n\n"
-        if PROJECT_CONTEXT
+        f"PROJECT ARCHITECTURE (verify the diff conforms to this):\n{doc_ctx}\n\n{sep}\n\n"
+        if doc_ctx
         else ""
     )
     messages = [
@@ -989,7 +1369,17 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int) -> dict:
         )},
     ]
 
+    ctx_parts = [
+        f"task.title [{len(task['title'])}]",
+        f"task.description [{len(task.get('description', ''))}]",
+        f"diff [{min(len(diff), 14000)}]",
+    ]
+    if doc_ctx:
+        ctx_parts.append(f"architecture [{len(doc_ctx)}]")
+    log.info("  [%s] Context: %s", perspective["name"], ", ".join(ctx_parts))
+
     raw = ollama_chat(messages, temperature=0.3, max_tokens=2048)
+    _log_thinking(raw, tag=perspective["name"])
     result = extract_json(raw or "")
 
     if result is None and raw and raw.strip():
@@ -1001,6 +1391,7 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int) -> dict:
             {"role": "user", "content": "Reply with ONLY the JSON object. Start with { end with }."},
         ]
         raw2 = ollama_chat(retry_messages, temperature=0.0, max_tokens=2048)
+        _log_thinking(raw2, tag=perspective["name"])
         result = extract_json(raw2 or "")
 
         if result is None:
@@ -1164,6 +1555,9 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
             log.info("No file changes detected — stopping early")
             break
 
+        # Run lint/tests before pushing
+        run_pre_push_checks()
+
         # Push branch and open/update PR
         if use_gh:
             try:
@@ -1254,6 +1648,11 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 def main() -> None:
+    # Declare all module-level globals that main() assigns to, before any use.
+    global MODEL, WORK_DIR, REVIEWS_DIR, MAX_CYCLES, THRESHOLD, PROJECT_CONTEXT, CHECKS_CFG
+    global GIT_CMD, GH_CMD, GITHUB_OWNER, GITHUB_REPO, GITHUB_ISSUE_LABELS, GITHUB_ISSUE_STATE
+    global EMBED_MODEL, EMBED_BATCH_SIZE
+
     parser = argparse.ArgumentParser(
         description="Overnight AI coding agent (Ollama/Qwen)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1308,6 +1707,8 @@ Reviewers selected by diff content: code→5 reviewers, config-only→2, docs/em
     )
     parser.add_argument("--only", nargs="+", metavar="ID", help="Run only these task IDs")
     parser.add_argument("--no-check", action="store_true", help="Skip Ollama connectivity check")
+    parser.add_argument("--no-index", action="store_true", help="Skip building the semantic project index (use BM25 + full doc context)")
+    parser.add_argument("--embed-model", default=None, help=f"Ollama embedding model (default: {EMBED_MODEL})")
 
     # ── Git / gh aliases ──
     parser.add_argument("--git-cmd", default=None, help="git binary/alias (e.g. git.dnl_key)")
@@ -1334,8 +1735,6 @@ Reviewers selected by diff content: code→5 reviewers, config-only→2, docs/em
     args = parser.parse_args()
 
     # ── 1. Set WORK_DIR early so config file search works ────────────────────
-    global MODEL, WORK_DIR, REVIEWS_DIR, MAX_CYCLES, THRESHOLD, PROJECT_CONTEXT
-    global GIT_CMD, GH_CMD, GITHUB_OWNER, GITHUB_REPO, GITHUB_ISSUE_LABELS, GITHUB_ISSUE_STATE
     WORK_DIR = Path(args.work_dir).resolve()
     REVIEWS_DIR = WORK_DIR / "reviews"
 
@@ -1361,6 +1760,10 @@ Reviewers selected by diff content: code→5 reviewers, config-only→2, docs/em
     MODEL = args.model
     MAX_CYCLES = args.max_cycles
     THRESHOLD = args.threshold
+    CHECKS_CFG = cfg.get("checks", {})
+    embed_cfg = cfg.get("embed", {})
+    EMBED_MODEL = args.embed_model or embed_cfg.get("model", EMBED_MODEL)
+    EMBED_BATCH_SIZE = embed_cfg.get("batch_size", EMBED_BATCH_SIZE)
 
     using_github = args.tasks is None
 
@@ -1370,6 +1773,8 @@ Reviewers selected by diff content: code→5 reviewers, config-only→2, docs/em
         MODEL, WORK_DIR, GIT_CMD, GH_CMD, THRESHOLD, MAX_CYCLES,
         args.base_branch, pr_base or args.base_branch,
     )
+    if CHECKS_CFG:
+        log.info("Pre-push checks: %s", list(CHECKS_CFG.keys()))
 
     # ── 4. Auto-detect GitHub owner/repo from remote (always, not just for issue mode) ──
     if not GITHUB_OWNER or not GITHUB_REPO:
@@ -1427,11 +1832,20 @@ Reviewers selected by diff content: code→5 reviewers, config-only→2, docs/em
         ))
         log.info("Task order: %s", [t["id"] for t in tasks])
 
-    # ── 8. Load project docs ─────────────────────────────────────────────────
-    doc_dirs = [WORK_DIR]
-    if tasks_path:
-        doc_dirs.insert(0, tasks_path.parent)
-    PROJECT_CONTEXT = load_project_docs(tasks_path or WORK_DIR / "_none_", WORK_DIR)
+    # ── 8. Load project docs and build semantic indexes ──────────────────────
+    PROJECT_CONTEXT, raw_docs = load_project_docs(tasks_path or WORK_DIR / "_none_", WORK_DIR)
+
+    if not args.no_index:
+        log.info("Embed model: %s | batch: %d", EMBED_MODEL, EMBED_BATCH_SIZE)
+        build_project_index()
+        build_doc_index(raw_docs)
+        if not EMBED_AVAILABLE:
+            log.warning(
+                "Semantic index unavailable — run: ollama pull %s  (or pass --no-index to suppress)",
+                EMBED_MODEL,
+            )
+    else:
+        log.info("Semantic index skipped (--no-index)")
 
     # ── 9. Filter tasks ───────────────────────────────────────────────────────
     if args.only:
@@ -1440,9 +1854,34 @@ Reviewers selected by diff content: code→5 reviewers, config-only→2, docs/em
     else:
         log.info("Running %d task(s)", len(tasks))
 
+    # ── 10. Run tasks — refresh queue and pull main before each one ──────────
+    completed_ids: set[str] = set()
+    task_queue: list[dict] = list(tasks)
     results = []
-    for i, task in enumerate(tasks, 1):
-        log.info("\nTask %d/%d", i, len(tasks))
+    interrupted = False
+
+    while task_queue and not interrupted:
+        # Before picking the next task: re-sync from source and pull main branch
+        if completed_ids:
+            task_queue = _refresh_task_queue(
+                using_github, tasks_path, completed_ids, args.only or None,
+            )
+            if task_queue:
+                log.info(
+                    "Task queue refreshed — %d task(s) remaining: %s",
+                    len(task_queue), [t["id"] for t in task_queue],
+                )
+            else:
+                log.info("Task queue empty after refresh — done")
+                break
+            # Fetch + reset base branch so each task starts from latest main
+            fetch_r = _run(GIT_CMD, ["fetch", "origin", args.base_branch], cwd=WORK_DIR, check=False)
+            if fetch_r.returncode == 0:
+                log.info("Pulled origin/%s before next task", args.base_branch)
+
+        task = task_queue[0]
+        completed_ids.add(task["id"])
+        log.info("\nTask %d done so far | next: [%s] %s", len(completed_ids) - 1, task["id"], task["title"])
         try:
             summary = run_task(task, args.base_branch, pr_base)
             results.append(summary)
@@ -1459,7 +1898,7 @@ Reviewers selected by diff content: code→5 reviewers, config-only→2, docs/em
                     "scores_per_cycle": [],
                 },
             )
-            break
+            interrupted = True
         except Exception:
             log.exception("Task %s crashed", task["id"])
             results.append(
