@@ -151,6 +151,7 @@ GITHUB_OWNER = ""
 GITHUB_REPO = ""
 GITHUB_ISSUE_LABELS: list[str] = []
 GITHUB_ISSUE_STATE = "open"
+SKIP_LABELS: frozenset[str] = frozenset({"wontfix", "invalid", "question"})
 
 
 # ── Project documentation loader ──────────────────────────────────────────────
@@ -343,12 +344,17 @@ def fetch_github_issues(
 
     tasks = []
     for issue in issues:
+        issue_labels = {lb["name"] for lb in issue.get("labels", [])}
+        skipped = issue_labels & SKIP_LABELS
+        if skipped:
+            log.info("  #%d: skipping (%s)", issue["number"], ", ".join(sorted(skipped)))
+            continue
         body = (issue.get("body") or "").strip()
         tasks.append({
             "id": f"issue-{issue['number']}",
             "title": issue["title"],
             "description": body or f"Implement: {issue['title']}",
-            "tags": [lb["name"] for lb in issue.get("labels", [])],
+            "tags": list(issue_labels),
             "files": [],
             "_github_issue_number": issue["number"],
         })
@@ -428,6 +434,12 @@ def gh_post_comment(pr_number: int, body: str) -> None:
         gh_run(["pr", "comment", str(pr_number), "--body-file", tmp, *repo_flag])
     finally:
         os.unlink(tmp)
+
+
+def gh_label_issue(issue_number: int, label: str) -> None:
+    repo_flag = ["--repo", f"{GITHUB_OWNER}/{GITHUB_REPO}"]
+    gh_run(["issue", "edit", str(issue_number), "--add-label", label, *repo_flag], check=False)
+    log.info("  Labelled issue #%d as '%s'", issue_number, label)
 
 
 def gh_fetch_pr_comments(pr_number: int) -> str:
@@ -1207,13 +1219,33 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
     status = "good_to_go" if final_avg <= THRESHOLD else "needs_work"
 
     if use_gh and pr_number and status == "needs_work":
+        issue_num = task.get("_github_issue_number")
+        if issue_num:
+            gh_label_issue(issue_num, "question")
+
+        remaining_items = []
+        for r in last_reviews:
+            if r.get("verdict") != "approve":
+                for item in r.get("action_items", []):
+                    if isinstance(item, dict):
+                        loc = item.get("file", "?")
+                        if item.get("line"):
+                            loc += f":{item['line']}"
+                        remaining_items.append(
+                            f"- `{loc}` [{r.get('perspective')}] {item.get('problem', '')}"
+                        )
+        items_block = ("\n" + "\n".join(remaining_items)) if remaining_items else "\n*(no specific items recorded)*"
+
         gh_post_comment(
             pr_number,
-            f"## ⚠️ Max cycles reached\n\n"
-            f"Final avg score: **{final_avg:.1f}/10.0**"
-            f" (total: {final_score}/{len(last_reviews) * 10}, {len(last_reviews)} reviewer(s))"
-            f" — still above threshold {THRESHOLD:.1f}.\n\n"
-            "Manual review required.",
+            f"## ⚠️ Needs human review — max cycles reached\n\n"
+            f"After {MAX_CYCLES} cycle(s) the avg score is still **{final_avg:.1f}/10.0**"
+            f" (threshold: {THRESHOLD:.1f}).\n\n"
+            f"**Unresolved issues:**{items_block}\n\n"
+            f"---\n"
+            f"The originating issue has been labelled **`question`** and will be skipped on the next run.\n"
+            f"To requeue: add a comment below with guidance, then remove the `question` label — "
+            f"the agent will pick it up on the next run and incorporate your feedback.",
         )
 
     return save_task_summary(task, cycles, status)
@@ -1389,6 +1421,11 @@ Reviewers selected by diff content: code→5 reviewers, config-only→2, docs/em
         if not tasks:
             log.error("No tasks found. Create GitHub issues or pass --tasks <file>.")
             sys.exit(1)
+        tasks.sort(key=lambda t: (
+            0 if "bug" in t.get("tags", []) else 1,
+            t.get("_github_issue_number", 0),
+        ))
+        log.info("Task order: %s", [t["id"] for t in tasks])
 
     # ── 8. Load project docs ─────────────────────────────────────────────────
     doc_dirs = [WORK_DIR]
