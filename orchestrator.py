@@ -414,21 +414,60 @@ def gh_post_comment(pr_number: int, body: str) -> None:
 
 
 def gh_fetch_pr_comments(pr_number: int) -> str:
-    """Fetch all PR comments as a single formatted string for use as model context."""
+    """Fetch human PR comments — general comments, formal review bodies, and inline annotations."""
     repo_flag = ["--repo", f"{GITHUB_OWNER}/{GITHUB_REPO}"]
+    parts: list[str] = []
+
+    # General timeline comments + formal review bodies
     result = gh_run(
-        ["pr", "view", str(pr_number), "--json", "comments", *repo_flag],
+        ["pr", "view", str(pr_number), "--json", "comments,reviews", *repo_flag],
         check=False,
     )
-    if result.returncode != 0:
+    if result.returncode == 0:
+        data = json.loads(result.stdout or "{}")
+        n_comments = 0
+        n_reviews = 0
+        for c in data.get("comments", []):
+            author = c.get("author", {}).get("login", "reviewer")
+            body = c.get("body", "").strip()
+            if body:
+                parts.append(f"[{author} — comment]:\n{body}")
+                n_comments += 1
+        for r in data.get("reviews", []):
+            author = r.get("author", {}).get("login", "reviewer")
+            body = r.get("body", "").strip()
+            state = r.get("state", "")
+            if body:
+                parts.append(f"[{author} — review ({state})]:\n{body}")
+                n_reviews += 1
+        log.info("  PR #%d — %d timeline comment(s), %d review body/bodies", pr_number, n_comments, n_reviews)
+    else:
+        log.warning("  PR #%d — gh pr view failed (rc=%d)", pr_number, result.returncode)
+
+    # Inline review comments (line-level annotations)
+    api_result = gh_run(
+        ["api", f"repos/{GITHUB_OWNER}/{GITHUB_REPO}/pulls/{pr_number}/comments"],
+        check=False,
+    )
+    if api_result.returncode == 0:
+        inline = json.loads(api_result.stdout or "[]")
+        n_inline = 0
+        for c in inline:
+            author = c.get("user", {}).get("login", "reviewer")
+            path = c.get("path", "?")
+            line = c.get("line") or c.get("original_line") or "?"
+            body = c.get("body", "").strip()
+            if body:
+                parts.append(f"[{author} — inline {path}:{line}]:\n{body}")
+                n_inline += 1
+        log.info("  PR #%d — %d inline comment(s)", pr_number, n_inline)
+    else:
+        log.warning("  PR #%d — gh api inline comments failed (rc=%d)", pr_number, api_result.returncode)
+
+    if not parts:
+        log.info("  PR #%d — no comments fetched", pr_number)
         return ""
-    comments = json.loads(result.stdout or "{}").get("comments", [])
-    if not comments:
-        return ""
-    parts = [
-        f"[{c.get('author', {}).get('login', 'reviewer')}]:\n{c['body']}"
-        for c in comments
-    ]
+    log.info("  PR #%d — fetched %d comment(s)", pr_number, len(parts))
     return "\n\n---\n\n".join(parts)
 
 
@@ -444,12 +483,27 @@ def format_review_comment(review: dict, cycle: int) -> str:
         f"**Role:** {role}",
         f"**Summary:** {review.get('summary', '')}",
     ]
-    if review.get("issues"):
-        lines.append("\n**Issues found:**")
-        lines.extend(f"- {i}" for i in review["issues"])
-    if review.get("suggestions"):
-        lines.append("\n**Suggestions:**")
-        lines.extend(f"- {s}" for s in review["suggestions"])
+    action_items = review.get("action_items", [])
+    if action_items:
+        lines.append("\n**Action items:**")
+        for item in action_items:
+            if isinstance(item, dict):
+                loc = item.get("file", "?")
+                if item.get("line"):
+                    loc += f":{item['line']}"
+                lines.append(
+                    f"- `{loc}` — {item.get('problem', '')}  \n"
+                    f"  **Fix:** {item.get('fix', '')}"
+                )
+            else:
+                lines.append(f"- {item}")
+    elif review.get("issues") or review.get("suggestions"):
+        if review.get("issues"):
+            lines.append("\n**Issues found:**")
+            lines.extend(f"- {i}" for i in review["issues"])
+        if review.get("suggestions"):
+            lines.append("\n**Suggestions:**")
+            lines.extend(f"- {s}" for s in review["suggestions"])
     return "\n".join(lines)
 
 
@@ -686,17 +740,27 @@ Return ONLY a valid JSON object:
 
 REVIEW_SYSTEM = """\
 You are a {role} conducting a pull request review.
-Be concise: one sentence per issue and suggestion, no preamble.
+Focus ONLY on your area: {name}.
 Return ONLY a valid JSON object:
 {{
   "perspective": "{name}",
   "score": <integer 0-10; 0 = no issues found, 10 = critical or many issues>,
-  "issues": ["one-sentence issue"],
-  "suggestions": ["one-sentence fix"],
+  "action_items": [
+    {{
+      "file": "path/to/file.py",
+      "line": <line number from the diff, or null if file-level>,
+      "problem": "specific description of what is wrong — name the actual code, value, or pattern",
+      "fix": "exact change or concrete approach needed — not a vague suggestion"
+    }}
+  ],
   "verdict": "approve" or "request_changes",
   "summary": "one sentence"
 }}
-Score 0 if you find nothing wrong in your area. Omit issues/suggestions arrays if empty."""
+Rules:
+- Each action item must reference a specific file from the diff; include line number where possible.
+- "problem" and "fix" must be concrete — cite the actual identifier, value, or code pattern involved.
+- Score 0 and use an empty action_items array (or omit it) if you find nothing wrong in your area.
+- Only include items relevant to {name}."""
 
 
 # ── Agent calls ───────────────────────────────────────────────────────────────
@@ -739,23 +803,31 @@ def apply_fixes(
     log.info("Applying fixes from review feedback")
     files_text = "\n\n".join(f"--- {f['path']} ---\n{f['content']}" for f in current_files)
 
+    review_text = ""
+    for r in reviews:
+        if r.get("verdict") == "approve":
+            continue
+        review_text += (
+            f"\n## {r.get('role', r.get('perspective'))} (score {r.get('score')}/10)\n"
+        )
+        for item in r.get("action_items", []):
+            if isinstance(item, dict):
+                loc = item.get("file", "?")
+                if item.get("line"):
+                    loc += f":{item['line']}"
+                review_text += f"  [{loc}] Problem: {item.get('problem', '')}\n"
+                review_text += f"  [{loc}] Fix: {item.get('fix', '')}\n"
+            else:
+                review_text += f"  Item: {item}\n"
+        for issue in r.get("issues", []):
+            review_text += f"  Issue: {issue}\n"
+        for sug in r.get("suggestions", []):
+            review_text += f"  Suggestion: {sug}\n"
+    if not review_text.strip():
+        review_text = "(all reviewers approved — no changes needed)"
+
     if pr_context:
-        # Use raw PR comment text (includes any human comments added to the PR)
-        review_text = f"PR review comments (from GitHub):\n\n{pr_context}"
-    else:
-        review_text = ""
-        for r in reviews:
-            if r.get("verdict") == "approve":
-                continue
-            review_text += (
-                f"\n## {r.get('role', r.get('perspective'))} (score {r.get('score')}/10)\n"
-            )
-            for issue in r.get("issues", []):
-                review_text += f"  Issue: {issue}\n"
-            for sug in r.get("suggestions", []):
-                review_text += f"  Suggestion: {sug}\n"
-        if not review_text.strip():
-            review_text = "(all reviewers approved — no changes needed)"
+        review_text += f"\n\nAdditional human reviewer comments (address these too):\n{pr_context}"
 
     sep = "─" * 60
     arch_prefix = (
