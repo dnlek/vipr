@@ -32,6 +32,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import tomllib
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -224,6 +225,10 @@ def _run(
 
     result = subprocess.CompletedProcess(full_cmd, proc.returncode, stdout, stderr)
     if check and result.returncode != 0:
+        if result.stderr:
+            log.error("Command %r stderr: %s", cmd, result.stderr.strip())
+        if result.stdout:
+            log.error("Command %r stdout: %s", cmd, result.stdout.strip())
         raise subprocess.CalledProcessError(
             result.returncode, cmd, result.stdout, result.stderr
         )
@@ -389,16 +394,22 @@ def gh_create_or_get_pr(branch: str, base_branch: str, task: dict) -> tuple[int,
         f"---\n*Automated by overnight orchestrator — model: {MODEL}*"
     )
 
-    result = gh_run(
-        [
-            "pr", "create",
-            "--title", task["title"],
-            "--body", body,
-            "--base", base_branch,
-            "--head", branch,
-            *repo_flag,
-        ]
-    )
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".md", delete=False, encoding="utf-8") as f:
+        f.write(body)
+        tmp = f.name
+    try:
+        result = gh_run(
+            [
+                "pr", "create",
+                "--title", task["title"],
+                "--body-file", tmp,
+                "--base", base_branch,
+                "--head", branch,
+                *repo_flag,
+            ]
+        )
+    finally:
+        os.unlink(tmp)
     pr_url = result.stdout.strip()
     log.info("Created PR: %s", pr_url)
 
@@ -410,7 +421,13 @@ def gh_create_or_get_pr(branch: str, base_branch: str, task: dict) -> tuple[int,
 
 def gh_post_comment(pr_number: int, body: str) -> None:
     repo_flag = ["--repo", f"{GITHUB_OWNER}/{GITHUB_REPO}"]
-    gh_run(["pr", "comment", str(pr_number), "--body", body, *repo_flag])
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".md", delete=False, encoding="utf-8") as f:
+        f.write(body)
+        tmp = f.name
+    try:
+        gh_run(["pr", "comment", str(pr_number), "--body-file", tmp, *repo_flag])
+    finally:
+        os.unlink(tmp)
 
 
 def gh_fetch_pr_comments(pr_number: int) -> str:
