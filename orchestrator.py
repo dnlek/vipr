@@ -34,6 +34,7 @@ import subprocess
 import sys
 import threading
 import tomllib
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -480,7 +481,7 @@ def format_cycle_summary_comment(cycle: int, reviews: list[dict], total: int) ->
 
 # ── Ollama ────────────────────────────────────────────────────────────────────
 
-def ollama_chat(messages: list[dict], temperature: float = 0.2) -> str:
+def ollama_chat(messages: list[dict], temperature: float = 0.2, max_tokens: int = 8192) -> str:
     # Run the blocking request in a daemon thread so SIGINT (Ctrl+C) is
     # delivered to the main thread even while the socket is waiting.
     result_holder: list[str | None] = [None]
@@ -497,7 +498,7 @@ def ollama_chat(messages: list[dict], temperature: float = 0.2) -> str:
                     "options": {
                         "temperature": temperature,
                         "num_ctx": 32768,
-                        "num_predict": 8192,
+                        "num_predict": max_tokens,
                     },
                 },
                 timeout=900,  # 15-minute cap; large models can be slow
@@ -531,8 +532,17 @@ def check_ollama() -> bool:
     except Exception:
         log.exception("Cannot reach Ollama at %s", OLLAMA_URL)
         return False
+
+    parallel = os.environ.get("OLLAMA_NUM_PARALLEL", "2")
+    if int(parallel) < 2:
+        log.warning(
+            "OLLAMA_NUM_PARALLEL=%s — reviewers will queue instead of running in parallel. "
+            "Set OLLAMA_NUM_PARALLEL=5 for full speedup (requires enough VRAM).",
+            parallel,
+        )
     else:
-        return True
+        log.info("OLLAMA_NUM_PARALLEL=%s — parallel reviews enabled", parallel)
+    return True
 
 
 # ── JSON extraction ───────────────────────────────────────────────────────────
@@ -557,27 +567,19 @@ def extract_json(text: str) -> Any:
         return None
 
 
-def ollama_chat_json(messages: list[dict], temperature: float = 0.2) -> Any:
+def ollama_chat_json(messages: list[dict], temperature: float = 0.2, max_tokens: int = 8192) -> Any:
     """Call ollama_chat and retry once with a strict JSON reminder if parsing fails."""
-    raw = ollama_chat(messages, temperature)
+    raw = ollama_chat(messages, temperature, max_tokens=max_tokens)
     result = extract_json(raw)
     if result is not None:
         return result
-    # Retry: ask the model to emit only the JSON object
     log.warning("Response did not parse as JSON — retrying with strict reminder")
     retry_messages = [
         *messages,
         {"role": "assistant", "content": raw},
-        {
-            "role": "user",
-            "content": (
-                "Your response was not valid JSON. "
-                "Reply with ONLY the JSON object — no prose, no markdown, no explanation. "
-                "Start your reply with { and end with }."
-            ),
-        },
+        {"role": "user", "content": "Reply with ONLY the JSON object. Start with { end with }."},
     ]
-    raw2 = ollama_chat(retry_messages, temperature=0.0)
+    raw2 = ollama_chat(retry_messages, temperature=0.0, max_tokens=max_tokens)
     return extract_json(raw2)
 
 
@@ -659,39 +661,42 @@ def merge_files(base: list[dict], updates: list[dict]) -> list[dict]:
 
 IMPL_SYSTEM = """\
 You are an expert software engineer. Implement the task completely and correctly.
+Be concise: no explanations, no comments in code unless essential, no filler text.
 Return ONLY a valid JSON object — no prose, no markdown outside the JSON:
 {
   "files": [
     {"path": "relative/path/from/project/root.ext", "content": "<full file content>"}
   ],
   "summary": "one-line description of what was implemented",
-  "notes": "important decisions, trade-offs, or assumptions"
+  "notes": "one sentence: key decisions or trade-offs only"
 }"""
 
 FIX_SYSTEM = """\
 You are an expert software engineer addressing code review feedback.
+Be concise: change only what the feedback requires, no extra refactoring.
 Return ONLY a valid JSON object:
 {
   "files": [
     {"path": "relative/path", "content": "<complete updated file content>"}
   ],
   "summary": "one-line description of what changed",
-  "addressed": ["review issue addressed 1", "..."],
-  "deferred": ["issue deferred — reason why"]
+  "addressed": ["one-sentence description per fix"],
+  "deferred": ["one-sentence reason per deferred item"]
 }"""
 
 REVIEW_SYSTEM = """\
 You are a {role} conducting a pull request review.
+Be concise: one sentence per issue and suggestion, no preamble.
 Return ONLY a valid JSON object:
 {{
   "perspective": "{name}",
   "score": <integer 0-10; 0 = no issues found, 10 = critical or many issues>,
-  "issues": ["specific, concrete issue 1", "..."],
-  "suggestions": ["actionable fix or improvement 1", "..."],
+  "issues": ["one-sentence issue"],
+  "suggestions": ["one-sentence fix"],
   "verdict": "approve" or "request_changes",
-  "summary": "one sentence summarizing your review"
+  "summary": "one sentence"
 }}
-Be specific and honest. Score 0 if you genuinely find nothing wrong in your area."""
+Score 0 if you find nothing wrong in your area. Omit issues/suggestions arrays if empty."""
 
 
 # ── Agent calls ───────────────────────────────────────────────────────────────
@@ -720,7 +725,7 @@ def implement(task: dict) -> dict:
         ]
     )
     if not result or "files" not in result:
-        log.warning("Implementation response did not contain parseable JSON — no files generated")
+        log.info("Implementation returned no files — skipping cycle")
         return {"files": [], "summary": "parse error", "notes": ""}
     return result
 
@@ -834,6 +839,7 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int) -> dict:
             )},
         ],
         temperature=0.3,
+        max_tokens=2048,
     )
     if not result:
         log.warning("Review parse failed for %s", perspective["name"])
@@ -850,11 +856,25 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int) -> dict:
 
 
 def run_all_reviews(diff: str, task: dict, cycle: int) -> list[dict]:
-    reviews = []
-    for p in classify_diff(diff):
-        r = run_review(diff, task, p, cycle)
-        log.info("  [%s] score=%s/10  verdict=%s", p["name"], r.get("score"), r.get("verdict"))
-        reviews.append(r)
+    perspectives = classify_diff(diff)
+    if len(perspectives) <= 1:
+        # No benefit to threading a single reviewer
+        r = run_review(diff, task, perspectives[0], cycle)
+        log.info("  [%s] score=%s/10  verdict=%s", perspectives[0]["name"], r.get("score"), r.get("verdict"))
+        return [r]
+
+    log.info("Running %d reviewers in parallel...", len(perspectives))
+    reviews: list[dict] = [{}] * len(perspectives)
+    with ThreadPoolExecutor(max_workers=len(perspectives)) as executor:
+        future_to_idx = {
+            executor.submit(run_review, diff, task, p, cycle): (i, p)
+            for i, p in enumerate(perspectives)
+        }
+        for future in as_completed(future_to_idx):
+            i, p = future_to_idx[future]
+            r = future.result()
+            log.info("  [%s] score=%s/10  verdict=%s", p["name"], r.get("score"), r.get("verdict"))
+            reviews[i] = r
     return reviews
 
 
