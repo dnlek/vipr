@@ -26,6 +26,11 @@ Listed in priority order by quality impact.
   planned files (keeps implement context small). Configurable separate model via
   `[models] plan` in `.orchestrator.toml` or `--plan-model`. Disable with `--no-plan`.
   Own module (`orchestrator/planner.py`) with 15 unit tests.
+- **Edit granularity** — all three system prompts (`IMPL_SYSTEM`, `FIX_SYSTEM`, `TOOL_FIX_SYSTEM`)
+  now instruct the LLM to prefer many small edits over one large block (≤ 15 lines per search).
+  `split_large_edits()` in `editor.py` catches any oversized edit that slips through and calls
+  the LLM to break it into focused pieces before applying. Falls back to the original if
+  splitting fails. Configurable via `MAX_EDIT_SEARCH_LINES` (0 = disabled). 13 unit tests.
 - **Tool-use / agentic context fetching** — ReAct loop in `orchestrator/agent_loop.py`.
   Each round the LLM either calls a tool or produces final output. Eight tools:
   `get_code`, `get_function`, `get_lines`, `search_file`, `search_repo`,
@@ -77,16 +82,7 @@ Aider calls this "architect + editor" mode.
 
 ---
 
-### 7. Edit granularity: multiple small blocks per file (low effort)
-
-**Problem:** a single large `{"search": ..., "replace": ...}` block spanning a whole
-function is harder to match exactly than three small focused blocks (one per changed
-line/expression).
-
-**Fix:** update `IMPL_SYSTEM` and `TOOL_FIX_SYSTEM` to instruct the LLM to
-prefer small, focused edit blocks — one per logical change — rather than one large
-block per file. Validate at parse time: reject any `search` block longer than N lines
-and ask for re-split.
+### 7. ✅ Edit granularity: multiple small blocks per file — DONE
 
 ---
 

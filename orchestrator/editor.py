@@ -3,6 +3,8 @@ import logging
 import re
 from pathlib import Path
 
+from .llm import ollama_chat_json
+
 log = logging.getLogger(__name__)
 
 _FUZZY_MAX_SEARCH_LEN = 500
@@ -14,6 +16,21 @@ For each failed edit, provide a corrected search string that is an EXACT verbati
 Return ONLY a JSON array:
 [{"path": "...", "search": "<exact verbatim text from file>", "replace": "<same replacement as before>"}]
 The search value must appear literally in the file content shown."""
+
+EDIT_SPLIT_SYSTEM = """\
+You are a code editor. An edit block is too large (its search string spans too many lines).
+Break it into smaller, focused edits — each covering exactly one logical change.
+Use the file content shown to write EXACT verbatim search strings.
+
+Return ONLY a JSON array of smaller edits:
+[{"path": "...", "search": "<exact verbatim text>", "replace": "<replacement>"}]
+
+Rules:
+- Each "search" must be an EXACT verbatim substring of the file content shown.
+- Split by logical change: one function call, one import, one expression, one statement.
+- Aim for ≤ 10 lines per search block.
+- Together, all returned edits must achieve the same net change as the original single edit.
+- Do NOT include unchanged lines that aren't needed to identify the location."""
 
 
 def apply_edits(edits: list[dict], work_dir: Path) -> list[dict]:
@@ -57,8 +74,6 @@ def apply_edits(edits: list[dict], work_dir: Path) -> list[dict]:
 
 
 def retry_edits_with_llm(failed_edits: list[dict], work_dir: Path) -> list[dict]:
-    from .llm import ollama_chat_json
-
     # Group by file so we make one LLM call per file, not one per edit
     by_file: dict[str, list[dict]] = {}
     for edit in failed_edits:
@@ -102,6 +117,68 @@ def retry_edits_with_llm(failed_edits: list[dict], work_dir: Path) -> list[dict]
             log.warning("LLM edit retry for %s returned unexpected format", file_path)
 
     return corrected
+
+
+def split_large_edits(edits: list[dict], work_dir: Path, max_lines: int) -> list[dict]:
+    """
+    For each edit whose search block exceeds max_lines, ask the LLM to split it into
+    smaller focused edits. Falls back to the original edit if splitting fails.
+    Edits within the limit are returned unchanged.
+    """
+    if max_lines <= 0:
+        return edits
+
+    result: list[dict] = []
+    for edit in edits:
+        n_lines = edit.get("search", "").count("\n") + 1
+        if n_lines <= max_lines:
+            result.append(edit)
+            continue
+        log.info(
+            "  edit-split: %s search is %d lines (max %d) — requesting split",
+            edit["path"], n_lines, max_lines,
+        )
+        splits = _split_one_edit(edit, work_dir)
+        if splits:
+            result.extend(splits)
+        else:
+            log.warning("  edit-split: split failed — keeping original %d-line edit for %s",
+                        n_lines, edit["path"])
+            result.append(edit)
+    return result
+
+
+def _split_one_edit(edit: dict, work_dir: Path) -> list[dict]:
+    """Ask the LLM to break a single oversized edit into multiple smaller ones."""
+    file_path = edit["path"]
+    p = work_dir / file_path
+    try:
+        content = p.read_text(encoding="utf-8")
+    except OSError:
+        log.warning("  edit-split: cannot read %s", file_path)
+        return []
+
+    n_lines = edit["search"].count("\n") + 1
+    messages = [
+        {"role": "system", "content": EDIT_SPLIT_SYSTEM},
+        {"role": "user", "content": (
+            f"File: {file_path}\n\n"
+            f"File content:\n{content}\n\n"
+            f"Oversized edit ({n_lines} lines of search) to split:\n"
+            f"  search: {edit['search']!r}\n"
+            f"  replace: {edit['replace']!r}\n\n"
+            "Return a JSON array of smaller edits that together achieve the same result."
+        )},
+    ]
+    total_chars = sum(len(m["content"]) for m in messages)
+    log.info("  edit-split: %s | context≈%dtok", file_path, total_chars // 4)
+
+    result = ollama_chat_json(messages, temperature=0.05, tag=f"edit-split:{file_path}")
+    if isinstance(result, list) and result:
+        log.info("  edit-split: split %d-line edit → %d smaller edit(s)", n_lines, len(result))
+        return result
+    log.warning("  edit-split: unexpected LLM response type: %s", type(result).__name__)
+    return []
 
 
 # ── internal helpers ──────────────────────────────────────────────────────────

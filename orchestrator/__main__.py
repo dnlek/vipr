@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import config
 from .config import DEFAULT_MAX_CYCLES, DEFAULT_MODEL, DEFAULT_THRESHOLD, load_config_file
-from .editor import apply_edits, retry_edits_with_llm
+from .editor import apply_edits, retry_edits_with_llm, split_large_edits
 from .executor import (
     _run,
     check_python_syntax,
@@ -49,6 +49,9 @@ Output rules:
   * "search" MUST be an EXACT verbatim substring copied from the current file content.
   * Include enough surrounding lines so the block is unique in the file.
   * "replace" is the complete replacement for that block.
+  * Prefer MANY small edits over ONE large edit — one edit per logical change.
+  * Keep "search" under 15 lines; if a change spans more, split it into multiple edits.
+  * Never include unchanged lines beyond what's needed to make the block unique.
 
 Return ONLY a valid JSON object — no prose, no markdown outside the JSON:
 {
@@ -72,6 +75,9 @@ Output rules:
   * "search" MUST be an EXACT verbatim substring of the current file content shown below.
   * Include enough surrounding lines so the block is unique in the file.
   * "replace" is the complete replacement for that block.
+  * Prefer MANY small edits over ONE large edit — one edit per logical change.
+  * Keep "search" under 15 lines; if a change spans more, split it into multiple edits.
+  * Never include unchanged lines beyond what's needed to make the block unique.
 
 Return ONLY a valid JSON object:
 {
@@ -95,6 +101,8 @@ Output rules:
 - Changes to existing files → "edits" with search/replace blocks.
   * "search" MUST be an EXACT verbatim substring of the file content shown.
   * Include enough surrounding lines so the block is unique.
+  * Prefer MANY small edits over ONE large edit — one edit per error/fix.
+  * Keep "search" under 15 lines; split larger changes into multiple edits.
 - New files if genuinely required → "new_files" with full content.
 
 Return ONLY a valid JSON object:
@@ -452,7 +460,8 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
 
         write_files(raw_new_files)
 
-        failed_edits = apply_edits(raw_edits, config.WORK_DIR)
+        split_edits = split_large_edits(raw_edits, config.WORK_DIR, config.MAX_EDIT_SEARCH_LINES)
+        failed_edits = apply_edits(split_edits, config.WORK_DIR)
         if failed_edits:
             corrected = retry_edits_with_llm(failed_edits, config.WORK_DIR)
             still_failed = apply_edits(corrected, config.WORK_DIR)
@@ -467,13 +476,13 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
                 if (config.WORK_DIR / ep).exists()
             ]
 
-        current_files = merge_files(current_files, raw_new_files + _refresh_edits(raw_edits))
+        current_files = merge_files(current_files, raw_new_files + _refresh_edits(split_edits))
 
         # ── Syntax validation + cycle tools + fix loop ───────────────────────
         # Track all .py paths written this cycle; grows if the fix loop adds more.
         validated_py: list[str] = (
             [f["path"] for f in raw_new_files if f["path"].endswith(".py")]
-            + [e["path"] for e in raw_edits if e["path"].endswith(".py")]
+            + [e["path"] for e in split_edits if e["path"].endswith(".py")]
         )
         cycle_tool_results: list[dict] = []
 
@@ -505,7 +514,7 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
             )
             fix = apply_tool_fixes(task, failures)
             fix_new = filter_gitignored(fix.get("new_files", []))
-            fix_edits = fix.get("edits", [])
+            fix_edits = split_large_edits(fix.get("edits", []), config.WORK_DIR, config.MAX_EDIT_SEARCH_LINES)
             write_files(fix_new)
             fix_failed = apply_edits(fix_edits, config.WORK_DIR)
             if fix_failed:

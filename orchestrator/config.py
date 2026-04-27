@@ -108,6 +108,10 @@ AGENT_MAX_ROUNDS: int = 8
 # Allow LLM to run arbitrary shell commands (gated separately for safety)
 AGENT_ALLOW_RUN_COMMAND: bool = False
 
+# Edit granularity: split edits whose search block exceeds this many lines.
+# Set to 0 to disable splitting.
+MAX_EDIT_SEARCH_LINES: int = 15
+
 
 def load_config_file(search_dirs: list[Path]) -> dict:
     for d in search_dirs:
