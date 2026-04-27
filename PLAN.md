@@ -18,6 +18,9 @@ Listed in priority order by quality impact.
 - **Commit squashing** — all cycle commits squashed into one clean commit before the final
   push. Subject is `[task-id] task title`, body lists each cycle's LLM summary.
   Force-pushed with `--force-with-lease` so the open PR updates cleanly.
+- **Syntax validation** — every `.py` file written or edited is validated with `ast.parse()`
+  before the commit. Errors are surfaced as virtual tool failures (same format as real tool
+  failures) and fed into the same fix loop, so they get corrected without an extra cycle.
 
 ---
 
@@ -27,15 +30,7 @@ Listed in priority order by quality impact.
 
 ---
 
-### 2. Syntax validation before write (low effort, eliminates a class of bugs)
-
-**Problem:** the LLM can produce syntactically invalid Python. It gets committed,
-linters flag it, the fix loop runs — but it would be faster to catch it before writing.
-
-**Fix:** in `write_files()` (or after `apply_edits()`), for every `.py` file written,
-run `ast.parse()`. If it raises `SyntaxError`, skip the write and log the error.
-Return it as a "virtual" tool failure so `apply_tool_fixes` can correct it without
-needing a separate re-run cycle.
+### 2. ✅ Syntax validation before write — DONE
 
 ---
 

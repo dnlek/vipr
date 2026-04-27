@@ -11,12 +11,14 @@ from .config import DEFAULT_MAX_CYCLES, DEFAULT_MODEL, DEFAULT_THRESHOLD, load_c
 from .editor import apply_edits, retry_edits_with_llm
 from .executor import (
     _run,
+    check_python_syntax,
     commit_all,
     create_task_branch,
     ensure_git_repo,
     filter_gitignored,
     get_diff,
     merge_files,
+    run_tools,
     squash_branch_commits,
     write_files,
 )
@@ -432,41 +434,62 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
 
         current_files = merge_files(current_files, raw_new_files + _refresh_edits(raw_edits))
 
-        # ── Tool execution + fix loop ─────────────────────────────────────────
+        # ── Syntax validation + cycle tools + fix loop ───────────────────────
+        # Track all .py paths written this cycle; grows if the fix loop adds more.
+        validated_py: list[str] = (
+            [f["path"] for f in raw_new_files if f["path"].endswith(".py")]
+            + [e["path"] for e in raw_edits if e["path"].endswith(".py")]
+        )
         cycle_tool_results: list[dict] = []
-        if config.CYCLE_TOOLS:
-            from .executor import run_tools
-            log.info("Running cycle tools...")
-            cycle_tool_results = run_tools(config.CYCLE_TOOLS, config.WORK_DIR, branch, task["id"])
-            failures = [t for t in cycle_tool_results if t["exit_code"] != 0]
 
-            for attempt in range(1, config.MAX_TOOL_FIX_ATTEMPTS + 1):
-                if not failures:
-                    break
+        def _collect_failures() -> list[dict]:
+            nonlocal cycle_tool_results
+            syntax = check_python_syntax(validated_py, config.WORK_DIR)
+            if syntax:
                 log.info(
-                    "Tool failures: %s — fix attempt %d/%d",
-                    [f["name"] for f in failures], attempt, config.MAX_TOOL_FIX_ATTEMPTS,
+                    "Syntax check: %d error(s) — %s",
+                    len(syntax), [s["stderr"].splitlines()[0] for s in syntax],
                 )
-                fix = apply_tool_fixes(task, failures)
-                fix_new = filter_gitignored(fix.get("new_files", []))
-                fix_edits = fix.get("edits", [])
-                write_files(fix_new)
-                fix_failed = apply_edits(fix_edits, config.WORK_DIR)
-                if fix_failed:
-                    corrected = retry_edits_with_llm(fix_failed, config.WORK_DIR)
-                    apply_edits(corrected, config.WORK_DIR)
-                current_files = merge_files(current_files, fix_new + _refresh_edits(fix_edits))
-
+            tool_fails: list[dict] = []
+            if config.CYCLE_TOOLS:
+                log.info("Running cycle tools...")
                 cycle_tool_results = run_tools(
                     config.CYCLE_TOOLS, config.WORK_DIR, branch, task["id"]
                 )
-                failures = [t for t in cycle_tool_results if t["exit_code"] != 0]
+                tool_fails = [t for t in cycle_tool_results if t["exit_code"] != 0]
+            return syntax + tool_fails
 
-            if failures:
-                log.warning(
-                    "Tools still failing after %d fix attempt(s): %s",
-                    config.MAX_TOOL_FIX_ATTEMPTS, [f["name"] for f in failures],
-                )
+        failures = _collect_failures()
+        for attempt in range(1, config.MAX_TOOL_FIX_ATTEMPTS + 1):
+            if not failures:
+                break
+            log.info(
+                "Failures (%d) — fix attempt %d/%d: %s",
+                len(failures), attempt, config.MAX_TOOL_FIX_ATTEMPTS,
+                [f["name"] for f in failures],
+            )
+            fix = apply_tool_fixes(task, failures)
+            fix_new = filter_gitignored(fix.get("new_files", []))
+            fix_edits = fix.get("edits", [])
+            write_files(fix_new)
+            fix_failed = apply_edits(fix_edits, config.WORK_DIR)
+            if fix_failed:
+                corrected = retry_edits_with_llm(fix_failed, config.WORK_DIR)
+                apply_edits(corrected, config.WORK_DIR)
+            current_files = merge_files(current_files, fix_new + _refresh_edits(fix_edits))
+            for fp in (
+                [f["path"] for f in fix_new if f["path"].endswith(".py")]
+                + [e["path"] for e in fix_edits if e["path"].endswith(".py")]
+            ):
+                if fp not in validated_py:
+                    validated_py.append(fp)
+            failures = _collect_failures()
+
+        if failures:
+            log.warning(
+                "Still failing after %d fix attempt(s): %s",
+                config.MAX_TOOL_FIX_ATTEMPTS, [f["name"] for f in failures],
+            )
         # ─────────────────────────────────────────────────────────────────────
 
         sha = commit_all(f"[{task['id']}] cycle {cycle}: {result.get('summary', 'update')}")
