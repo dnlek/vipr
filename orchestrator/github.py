@@ -8,9 +8,19 @@ from . import config
 log = logging.getLogger(__name__)
 
 
-def gh_run(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess:
-    full_cmd = ["gh"] + cmd
-    return subprocess.run(full_cmd, capture_output=True, text=True, check=check)
+def gh_run(cmd: list[str], check: bool = True, cwd: Optional[str] = None) -> subprocess.CompletedProcess:
+    full_cmd = [config.GH_CMD] + cmd
+    return subprocess.run(full_cmd, capture_output=True, text=True, check=check, cwd=cwd)
+
+
+def detect_github_owner_repo(work_dir: str) -> tuple[str, str]:
+    result = gh_run(["repo", "view", "--json", "owner,name"], check=False, cwd=work_dir)
+    if result.returncode != 0:
+        return "", ""
+    data = json.loads(result.stdout or "{}")
+    owner = data.get("owner", {}).get("login", "")
+    name = data.get("name", "")
+    return owner, name
 
 
 def gh_fetch_pr_comments(pr_number: int) -> str:

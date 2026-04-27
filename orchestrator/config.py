@@ -77,6 +77,8 @@ Reply with ONLY a JSON object matching this schema:
 # Mutable globals set by main() at startup
 WORK_DIR: Path = Path(".")
 REVIEWS_DIR: Path = Path("reviews")
+GH_CMD: str = "gh"
+GIT_CMD: str = "git"
 GITHUB_OWNER: str = ""
 GITHUB_REPO: str = ""
 
