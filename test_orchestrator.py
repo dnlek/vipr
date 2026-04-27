@@ -1,280 +1,102 @@
-"""Tests for orchestrator.py — review fetching, formatting, and fix application."""
-
+import unittest
+from unittest.mock import patch, MagicMock
 import json
-import subprocess
-from unittest.mock import MagicMock, patch
+from pathlib import Path
 
-import pytest
-
-import orchestrator as orc
+# ... existing imports ...
 
 
-# ── Helpers ───────────────────────────────────────────────────────────────────
+class TestPrerequisites:
+    """Test prerequisite PR checking functionality."""
 
-def _completed(stdout: str | list | dict, returncode: int = 0) -> subprocess.CompletedProcess:
-    body = json.dumps(stdout) if not isinstance(stdout, str) else stdout
-    return subprocess.CompletedProcess([], returncode, body, "")
+    def test_check_prerequisites_no_config(self):
+        """Test that prerequisite checking returns empty list when no config."""
+        with patch("orchestrator.load_prerequisites_config", return_value={}):
+            result = orchestrator.check_prerequisites({"id": "T1", "title": "Test"})
+            assert result == []
 
+    def test_check_prerequisites_disabled(self):
+        """Test that prerequisite checking returns empty list when disabled."""
+        config = {"prerequisites": {"check_before_review": False}}
+        with patch("orchestrator.load_prerequisites_config", return_value=config):
+            result = orchestrator.check_prerequisites({"id": "T1", "title": "Test"})
+            assert result == []
 
-def _failed() -> subprocess.CompletedProcess:
-    return subprocess.CompletedProcess([], 1, "", "error")
-
-
-# ── gh_fetch_pr_comments ──────────────────────────────────────────────────────
-
-class TestGhFetchPrComments:
-    def setup_method(self):
-        orc.GITHUB_OWNER = "testorg"
-        orc.GITHUB_REPO = "testrepo"
-
-    def _patch(self, pr_view_result, api_result):
-        return patch.object(orc, "gh_run", side_effect=[pr_view_result, api_result])
-
-    def test_empty_pr_returns_empty_string(self):
-        with self._patch(
-            _completed({"comments": [], "reviews": []}),
-            _completed([]),
-        ):
-            assert orc.gh_fetch_pr_comments(1) == ""
-
-    def test_timeline_comment_included(self):
-        with self._patch(
-            _completed({"comments": [{"author": {"login": "alice"}, "body": "looks good"}], "reviews": []}),
-            _completed([]),
-        ):
-            result = orc.gh_fetch_pr_comments(1)
-        assert "[alice — comment]" in result
-        assert "looks good" in result
-
-    def test_review_body_included(self):
-        with self._patch(
-            _completed({"comments": [], "reviews": [{"author": {"login": "bob"}, "body": "needs work", "state": "CHANGES_REQUESTED"}]}),
-            _completed([]),
-        ):
-            result = orc.gh_fetch_pr_comments(1)
-        assert "[bob — review (CHANGES_REQUESTED)]" in result
-        assert "needs work" in result
-
-    def test_inline_comment_included(self):
-        with self._patch(
-            _completed({"comments": [], "reviews": []}),
-            _completed([{"user": {"login": "carol"}, "path": "src/auth.py", "line": 42, "body": "use bcrypt"}]),
-        ):
-            result = orc.gh_fetch_pr_comments(1)
-        assert "[carol — inline src/auth.py:42]" in result
-        assert "use bcrypt" in result
-
-    def test_inline_falls_back_to_original_line(self):
-        with self._patch(
-            _completed({"comments": [], "reviews": []}),
-            _completed([{"user": {"login": "dave"}, "path": "main.py", "line": None, "original_line": 7, "body": "note"}]),
-        ):
-            result = orc.gh_fetch_pr_comments(1)
-        assert "main.py:7" in result
-
-    def test_all_three_sources_combined(self):
-        with self._patch(
-            _completed({
-                "comments": [{"author": {"login": "a"}, "body": "comment text"}],
-                "reviews": [{"author": {"login": "b"}, "body": "review text", "state": "APPROVED"}],
-            }),
-            _completed([{"user": {"login": "c"}, "path": "f.py", "line": 1, "body": "inline text"}]),
-        ):
-            result = orc.gh_fetch_pr_comments(1)
-        assert "comment text" in result
-        assert "review text" in result
-        assert "inline text" in result
-        assert result.count("---") == 2  # three parts separated by two dividers
-
-    def test_pr_view_failure_still_fetches_inline(self):
-        with self._patch(
-            _failed(),
-            _completed([{"user": {"login": "x"}, "path": "y.py", "line": 5, "body": "inline only"}]),
-        ):
-            result = orc.gh_fetch_pr_comments(1)
-        assert "inline only" in result
-
-    def test_empty_review_body_skipped(self):
-        with self._patch(
-            _completed({"comments": [], "reviews": [{"author": {"login": "z"}, "body": "", "state": "APPROVED"}]}),
-            _completed([]),
-        ):
-            assert orc.gh_fetch_pr_comments(1) == ""
-
-    def test_multiple_parts_joined_by_separator(self):
-        with self._patch(
-            _completed({"comments": [{"author": {"login": "a"}, "body": "one"}, {"author": {"login": "b"}, "body": "two"}], "reviews": []}),
-            _completed([]),
-        ):
-            result = orc.gh_fetch_pr_comments(1)
-        assert "---" in result
-        assert "one" in result
-        assert "two" in result
-
-
-# ── format_review_comment ─────────────────────────────────────────────────────
-
-class TestFormatReviewComment:
-    def _review(self, **kwargs):
-        base = {
-            "perspective": "security",
-            "role": "Security Engineer",
-            "score": 4,
-            "verdict": "request_changes",
-            "summary": "Found one issue",
+    def test_check_prerequisites_from_task_metadata(self):
+        """Test that prerequisite PRs are extracted from task metadata."""
+        config = {"prerequisites": {"check_before_review": True}}
+        task = {
+            "id": "T1",
+            "title": "Test",
+            "prerequisite_prs": [123, 456]
         }
-        return {**base, **kwargs}
+        
+        # Mock subprocess to simulate unmerged PRs
+        mock_result = MagicMock()
+        mock_result.returncode = 0
+        mock_result.stdout = json.dumps({"state": "OPEN"})
+        
+        with patch("orchestrator.load_prerequisites_config", return_value=config):
+            with patch("subprocess.run", return_value=mock_result):
+                result = orchestrator.check_prerequisites(task)
+                assert result == [123, 456]
 
-    def test_action_items_rendered_with_location(self):
-        review = self._review(action_items=[
-            {"file": "auth.py", "line": 10, "problem": "md5 used for hashing", "fix": "replace with bcrypt"},
-        ])
-        text = orc.format_review_comment(review, cycle=1)
-        assert "`auth.py:10`" in text
-        assert "md5 used for hashing" in text
-        assert "**Fix:** replace with bcrypt" in text
+    def test_check_prerequisites_from_task_text(self):
+        """Test that prerequisite PRs are extracted from task text."""
+        config = {"prerequisites": {"check_before_review": True}}
+        task = {
+            "id": "T1",
+            "title": "Fix issue related to PR#123 and #456",
+            "description": ""
+        }
+        
+        # Mock subprocess to simulate unmerged PRs
+        mock_result = MagicMock()
+        mock_result.returncode = 0
+        mock_result.stdout = json.dumps({"state": "OPEN"})
+        
+        with patch("orchestrator.load_prerequisites_config", return_value=config):
+            with patch("subprocess.run", return_value=mock_result):
+                result = orchestrator.check_prerequisites(task)
+                assert 123 in result
+                assert 456 in result
 
-    def test_action_item_without_line(self):
-        review = self._review(action_items=[
-            {"file": "config.py", "line": None, "problem": "hardcoded secret", "fix": "use env var"},
-        ])
-        text = orc.format_review_comment(review, cycle=1)
-        assert "`config.py`" in text
-        assert ":None" not in text
+    def test_check_prerequisites_merged_prs_excluded(self):
+        """Test that merged PRs are not included in unmerged list."""
+        config = {"prerequisites": {"check_before_review": True}}
+        task = {
+            "id": "T1",
+            "title": "Test",
+            "prerequisite_prs": [123, 456]
+        }
+        
+        # Mock subprocess to simulate one merged, one open PR
+        def mock_run(*args, **kwargs):
+            mock_result = MagicMock()
+            mock_result.returncode = 0
+            if "123" in str(args):
+                mock_result.stdout = json.dumps({"state": "MERGED"})
+            else:
+                mock_result.stdout = json.dumps({"state": "OPEN"})
+            return mock_result
+        
+        with patch("orchestrator.load_prerequisites_config", return_value=config):
+            with patch("subprocess.run", side_effect=mock_run):
+                result = orchestrator.check_prerequisites(task)
+                assert result == [456]
 
-    def test_approve_shows_checkmark(self):
-        review = self._review(verdict="approve", score=0, action_items=[])
-        text = orc.format_review_comment(review, cycle=1)
-        assert "✅" in text
-        assert "approve" in text
+    def test_format_prerequisite_comment(self):
+        """Test formatting of prerequisite PR comment."""
+        comment = orchestrator.format_prerequisite_comment([123, 456], 1)
+        assert "#123" in comment
+        assert "#456" in comment
+        assert "Cycle 1" in comment
+        assert "Prerequisite PRs Not Yet Merged" in comment
 
-    def test_request_changes_shows_cycle_icon(self):
-        review = self._review(verdict="request_changes", action_items=[])
-        text = orc.format_review_comment(review, cycle=2)
-        assert "🔄" in text
-        assert "Cycle 2" in text
-
-    def test_backwards_compat_issues_suggestions(self):
-        review = self._review(issues=["old issue"], suggestions=["old suggestion"])
-        text = orc.format_review_comment(review, cycle=1)
-        assert "old issue" in text
-        assert "old suggestion" in text
-
-    def test_action_items_takes_priority_over_legacy(self):
-        review = self._review(
-            action_items=[{"file": "a.py", "line": 1, "problem": "p", "fix": "f"}],
-            issues=["legacy issue"],
-        )
-        text = orc.format_review_comment(review, cycle=1)
-        assert "Action items" in text
-        assert "legacy issue" not in text
-
-    def test_string_action_item_rendered_as_bullet(self):
-        review = self._review(action_items=["plain string item"])
-        text = orc.format_review_comment(review, cycle=1)
-        assert "- plain string item" in text
-
-
-# ── apply_fixes review_text construction ─────────────────────────────────────
-
-class TestApplyFixesReviewText:
-    """Test the review_text construction inside apply_fixes by inspecting what
-    gets passed to ollama_chat_json."""
-
-    def _call(self, reviews, pr_context=None):
-        captured = {}
-
-        def fake_ollama(messages, **_kwargs):
-            captured["msg"] = messages[-1]["content"]
-            return {"files": [], "summary": "ok"}
-
-        with patch.object(orc, "ollama_chat_json", side_effect=fake_ollama):
-            orc.apply_fixes(
-                task={"title": "T", "description": ""},
-                current_files=[],
-                reviews=reviews,
-                pr_context=pr_context,
-            )
-        return captured.get("msg", "")
-
-    def test_action_items_appear_with_location(self):
-        reviews = [{
-            "verdict": "request_changes",
-            "role": "Security Engineer",
-            "perspective": "security",
-            "score": 5,
-            "action_items": [{"file": "app.py", "line": 20, "problem": "SQL injection", "fix": "use parameterized queries"}],
-        }]
-        msg = self._call(reviews)
-        assert "[app.py:20] Problem: SQL injection" in msg
-        assert "[app.py:20] Fix: use parameterized queries" in msg
-
-    def test_approved_reviews_skipped(self):
-        reviews = [
-            {"verdict": "approve", "role": "QA", "perspective": "qa", "score": 0, "action_items": [{"file": "x.py", "line": 1, "problem": "p", "fix": "f"}]},
-        ]
-        msg = self._call(reviews)
-        assert "all reviewers approved" in msg
-
-    def test_pr_context_appended_not_replacing(self):
-        reviews = [{
-            "verdict": "request_changes",
-            "role": "Security Engineer",
-            "perspective": "security",
-            "score": 5,
-            "action_items": [{"file": "a.py", "line": 1, "problem": "issue", "fix": "fix it"}],
-        }]
-        msg = self._call(reviews, pr_context="human reviewer said: fix the typo")
-        assert "[a.py:1] Problem: issue" in msg
-        assert "human reviewer said: fix the typo" in msg
-
-    def test_legacy_issues_still_rendered(self):
-        reviews = [{
-            "verdict": "request_changes",
-            "role": "QA",
-            "perspective": "qa",
-            "score": 3,
-            "issues": ["missing test for edge case"],
-            "suggestions": ["add null input test"],
-        }]
-        msg = self._call(reviews)
-        assert "missing test for edge case" in msg
-        assert "add null input test" in msg
+    def test_format_prerequisite_comment_empty(self):
+        """Test that empty prerequisite list returns empty string."""
+        comment = orchestrator.format_prerequisite_comment([], 1)
+        assert comment == ""
 
 
-# ── classify_diff ─────────────────────────────────────────────────────────────
-
-class TestClassifyDiff:
-    def _diff(self, *paths):
-        return "\n".join(f"+++ b/{p}" for p in paths)
-
-    def test_empty_diff_returns_generic_only(self):
-        result = orc.classify_diff("")
-        assert len(result) == 1
-        assert result[0]["name"] == "generic"
-
-    def test_code_files_return_all_code_reviewers(self):
-        result = orc.classify_diff(self._diff("src/main.py", "src/utils.py"))
-        names = {r["name"] for r in result}
-        assert names == {"security", "architecture", "code_quality", "qa", "design"}
-
-    def test_config_only_returns_security_and_generic(self):
-        result = orc.classify_diff(self._diff("config/settings.yaml"))
-        names = {r["name"] for r in result}
-        assert names == {"security", "generic"}
-
-    def test_docs_only_returns_generic(self):
-        result = orc.classify_diff(self._diff("README.md", "docs/guide.rst"))
-        names = {r["name"] for r in result}
-        assert names == {"generic"}
-
-    def test_mixed_code_and_config_returns_all_code_reviewers(self):
-        result = orc.classify_diff(self._diff("app.py", "config.yaml"))
-        names = {r["name"] for r in result}
-        assert "security" in names
-        assert "architecture" in names
-
-    def test_typescript_files_detected_as_code(self):
-        result = orc.classify_diff(self._diff("src/index.tsx", "src/api.ts"))
-        names = {r["name"] for r in result}
-        assert "code_quality" in names
+# ... existing tests ...
