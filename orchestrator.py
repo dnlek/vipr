@@ -333,7 +333,7 @@ def run_playwright_screenshots(cfg: dict, perspective: dict, cycle: int) -> list
 
 
 def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) -> dict:
-    system = REVIEW_SYSTEM.format(role=perspective["role"], name=perspective["name"])
+    system = REVIEW_SYSTEM.format(role=perspective["role"], name=perspective["name"], focus=perspective["focus"])
     sep = "─" * 60
     doc_ctx = doc_retrieve(f"{perspective['focus']}\n{task['title']}")
     arch_note = (
@@ -440,7 +440,7 @@ def run_all_reviews(diff: str, task: dict, cycle: int, cfg: dict) -> list[dict]:
     reviews: list[dict] = [{}] * len(perspectives)
     with ThreadPoolExecutor(max_workers=len(perspectives)) as executor:
         future_to_idx = {
-            executor.submit(run_review, diff, task, p, cycle, branch): (i, p)
+            executor.submit(run_review, diff, task, p, cycle, cfg): (i, p)
             for i, p in enumerate(perspectives)
         }
         for future in as_completed(future_to_idx):
