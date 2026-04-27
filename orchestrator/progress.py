@@ -14,7 +14,7 @@ log = logging.getLogger(__name__)
 
 _IS_TTY = sys.stderr.isatty()
 _active: "LiveStatus | None" = None
-_term_lock = threading.Lock()   # serialises all terminal writes across threads
+_term_lock = threading.RLock()  # serialises all terminal writes; RLock so signal handler can reenter
 
 
 # ── Formatters ────────────────────────────────────────────────────────────────

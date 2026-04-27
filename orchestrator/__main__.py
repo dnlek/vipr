@@ -39,6 +39,7 @@ from .github import (
     github_configured,
 )
 from .autodetect import detect_project
+from . import progress as _prog
 from .progress import StatusAwareHandler
 from .llm import check_ollama, load_project_docs, ollama_chat_json
 from .reviewer import run_all_reviews
@@ -125,8 +126,15 @@ Return ONLY a valid JSON object:
 
 def _sigint_handler(signum: int, frame: object) -> None:
     config._shutdown = True
-    print("\nShutting down — waiting for current operation to finish...", flush=True)
-    signal.default_int_handler(signum, frame)  # raises KeyboardInterrupt immediately
+    with _prog._term_lock:  # RLock — safe even if signal fires while main thread holds it
+        s = _prog._active
+        if s is not None and s._use_tty:
+            s._done = True       # prevent tick() and __exit__ from re-drawing/erasing
+            _prog._active = None
+            s._erase_nolock()    # clear spinner line; also resets s._width → 0
+        sys.stderr.write("  Aborting — waiting for current LLM call to finish...\n")
+        sys.stderr.flush()
+    raise KeyboardInterrupt
 
 
 def run_preflight_checks(need_gh: bool) -> None:
@@ -1000,6 +1008,11 @@ def main() -> None:
         if not tasks:
             log.error("No tasks found. Create GitHub issues or pass --tasks <file>.")
             sys.exit(1)
+        # bugs first (label "bug"), then all others; each group by ascending issue number
+        tasks.sort(key=lambda t: (
+            0 if "bug" in t.get("tags", []) else 1,
+            t.get("_github_issue_number", 0),
+        ))
 
     config.PROJECT_CONTEXT = load_project_docs(
         tasks_path or config.WORK_DIR / "_none_", config.WORK_DIR
