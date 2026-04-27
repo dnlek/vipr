@@ -1,62 +1,32 @@
 # lopr
 
-AI-powered PR review orchestrator.
+LLM-powered PR reviewer.
 
-## Setup
-
-```bash
-uv sync
-```
-
-## Running
+## Usage
 
 ```bash
-uv run lopr [options]
+lopr --base-branch main --isolated
 ```
 
-### Options
+## Flags
 
-| Flag | Default | Description |
-|---|---|---|
-| `--work-dir DIR` | `.` | Working directory |
-| `--tasks PATH` | auto | Path to tasks file |
-| `--threshold FLOAT` | 3.0 | Mean per-reviewer score for auto-approval (lower = stricter, max 10.0) |
-| `--max-cycles INT` | 3 | Max review+fix cycles per task |
-| `--only ID [ID ...]` | all | Run only specific task IDs |
-| `--no-check` | — | Skip Ollama connectivity check |
-| `--no-index` | — | Skip semantic project index (use BM25 + full doc context) |
-| `--embed-model MODEL` | default | Ollama embedding model |
-| `--git-cmd CMD` | `git` | git binary/alias (e.g. `git.dnl_key`) |
-| `--gh-cmd CMD` | `gh` | gh binary/alias (e.g. `gh.dnl`) |
-| `--github-owner OWNER` | auto | GitHub repo owner (auto-detected from remote) |
-| `--github-repo REPO` | auto | GitHub repo name (auto-detected from remote) |
-| `--issue-labels LABEL [...]` | — | Filter GitHub issues by label(s) |
-| `--issue-state STATE` | `open` | GitHub issue state: `open`, `closed`, or `all` |
+- `--base-branch`: Target branch for PRs (default: `main`).
+- `--isolated`: Run in isolated mode. Each task PR targets the base branch directly with no session branch and no auto-merge. (Default: session branch mode)
 
-### Example
+## Session Branch Mode
 
-```bash
-uv run lopr --work-dir /path/to/repo --max-cycles 5 --threshold 8.0
+By default, `lopr` uses a session branch mode. A single `lopr/session-<timestamp>` branch is created off the base branch at the start of each run. All task branches target the session branch instead of the base branch. After each task's review cycle passes the threshold, the tool merges that task branch into the session branch automatically. At the end of the run, one PR is opened from the session branch → base branch for human review.
+
+```
+main
+ └── lopr/session-20260426-103000
+       ├── lopr/task-42  (merged into session after review)
+       ├── lopr/task-17  (merged into session after review)
+       └── lopr/task-8   (merged into session after review)
 ```
 
-GitHub owner/repo can be set in `.orchestrator.toml` instead of CLI flags:
+The human reviews a single, cumulative diff. The entire session can be discarded by closing the session PR and deleting the branch.
 
-```toml
-[github]
-owner = "my-org"
-repo = "my-repo"
-```
+## Isolated Mode
 
-## Tests
-
-```bash
-uv sync
-uv run pytest
-```
-
-## Dev tools
-
-```bash
-uv run ruff check .
-uv run ruff format .
-```
+Use `--isolated` to preserve the previous behavior where each task PR targets the base branch directly.
