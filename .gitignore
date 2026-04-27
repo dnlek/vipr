@@ -1,1 +1,4 @@
 agent.log
+reviews/
+__pychache__/
+lopr.egg-info/

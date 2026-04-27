@@ -1,0 +1,90 @@
+import logging
+import tomllib
+from pathlib import Path
+
+log = logging.getLogger(__name__)
+
+DEFAULT_MODEL = "qwen3.6:35b-a3b-q8_0"
+DEFAULT_MAX_CYCLES = 3
+DEFAULT_THRESHOLD = 3.0
+
+PERSPECTIVES: list[dict[str, str]] = [
+    {
+        "name": "security",
+        "role": "Security Engineer",
+        "focus": (
+            "vulnerabilities, authentication/authorization flaws, injection risks, "
+            "OWASP Top 10, secrets exposure, insecure deserialization, SSRF"
+        ),
+    },
+    {
+        "name": "architecture",
+        "role": "Software Architect",
+        "focus": (
+            "SOLID principles, coupling/cohesion, design patterns, separation of concerns, "
+            "scalability, extensibility, dependency management"
+        ),
+    },
+    {
+        "name": "code_quality",
+        "role": "Senior Developer",
+        "focus": (
+            "code smells, naming clarity, cyclomatic complexity, duplication, "
+            "readability, dead code, over-engineering"
+        ),
+    },
+    {
+        "name": "qa",
+        "role": "QA Engineer",
+        "focus": (
+            "test coverage, edge cases, error handling, input validation, "
+            "test quality, missing assertions, flakiness risks"
+        ),
+    },
+    {
+        "name": "design",
+        "role": "API/UX Designer",
+        "focus": (
+            "API ergonomics, interface clarity, consistency, developer experience, "
+            "documentation completeness, backward compatibility"
+        ),
+    },
+    {
+        "name": "generic",
+        "role": "Technical Reviewer",
+        "focus": (
+            "overall change quality, correctness, completeness, whether the change "
+            "aligns with the task description and project architecture"
+        ),
+    },
+]
+
+REVIEW_SYSTEM = """You are a {role} named {name}.
+Your focus area: {focus}
+
+Review the provided diff carefully. Identify issues, suggest improvements, and assign a score.
+Reply with ONLY a JSON object matching this schema:
+{{
+  "perspective": "string",
+  "role": "string",
+  "score": number,
+  "verdict": "approve" | "request_changes",
+  "summary": "string",
+  "action_items": [{{"file": "string", "line": number|null, "problem": "string", "fix": "string"}}]
+}}
+"""
+
+# Mutable globals set by main() at startup
+WORK_DIR: Path = Path(".")
+REVIEWS_DIR: Path = Path("reviews")
+GITHUB_OWNER: str = ""
+GITHUB_REPO: str = ""
+
+
+def load_config_file(search_dirs: list[Path]) -> dict:
+    for d in search_dirs:
+        cfg_path = d / ".orchestrator.toml"
+        if cfg_path.exists():
+            with cfg_path.open("rb") as f:
+                return tomllib.load(f)
+    return {}
