@@ -17,6 +17,7 @@ from .executor import (
     filter_gitignored,
     get_diff,
     merge_files,
+    squash_branch_commits,
     write_files,
 )
 from .repo_map import build_repo_map
@@ -382,6 +383,19 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
     cycles: list[dict] = []
     current_files: list[dict] = []
 
+    def _squash_and_push() -> None:
+        if not cycles:
+            return
+        subject = f"[{task['id']}] {task['title']}"
+        bodies = "\n".join(f"- {c['summary']}" for c in cycles if c.get("summary"))
+        msg = f"{subject}\n\n{bodies}" if bodies else subject
+        squash_branch_commits(base_branch, msg)
+        if use_gh and pr_number:
+            try:
+                gh_push_branch(branch, force=True)
+            except Exception as exc:
+                log.warning("Force push after squash failed: %s", exc)
+
     for cycle in range(1, config.MAX_CYCLES + 1):
         log.info("\n--- Cycle %d/%d ---", cycle, config.MAX_CYCLES)
 
@@ -493,10 +507,12 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
             "avg_score": avg_score,
             "reviews": reviews,
             "sha": sha,
+            "summary": result.get("summary", ""),
         })
 
         if avg_score <= config.THRESHOLD:
             log.info("Avg score %.1f <= threshold %.1f — PR APPROVED", avg_score, config.THRESHOLD)
+            _squash_and_push()
             if use_gh and pr_number:
                 gh_post_comment(
                     pr_number,
@@ -517,6 +533,8 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
     final_score = last_cycle.get("total_score", 999)
     last_reviews = last_cycle.get("reviews", [])
     status = "good_to_go" if final_avg <= config.THRESHOLD else "needs_work"
+
+    _squash_and_push()
 
     if use_gh and pr_number and status == "needs_work":
         gh_post_comment(

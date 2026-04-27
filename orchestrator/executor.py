@@ -151,6 +151,23 @@ def commit_all(message: str) -> str | None:
     return git_run(["rev-parse", "HEAD"]).stdout.strip()
 
 
+def squash_branch_commits(base_branch: str, message: str) -> str | None:
+    r = git_run(["rev-list", "--count", f"{base_branch}..HEAD"], check=False)
+    if r.returncode != 0:
+        log.warning("Could not count commits ahead of %s — skipping squash", base_branch)
+        return None
+    count = int(r.stdout.strip() or "0")
+    if count <= 1:
+        log.info("Only %d commit(s) ahead of %s — no squash needed", count, base_branch)
+        return git_run(["rev-parse", "HEAD"], check=False).stdout.strip() or None
+    log.info("Squashing %d commit(s) into one clean commit...", count)
+    git_run(["reset", "--soft", base_branch])
+    git_run(["commit", "-m", message])
+    sha = git_run(["rev-parse", "HEAD"]).stdout.strip()
+    log.info("Squashed → %s", sha[:12])
+    return sha
+
+
 def get_diff(base: str) -> str:
     result = git_run(["diff", f"{base}...HEAD"], check=False)
     return result.stdout or "(empty diff)"

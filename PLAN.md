@@ -15,28 +15,15 @@ Listed in priority order by quality impact.
   Failures are hard data fed back to LLM for immediate correction (up to N attempts).
   Tool results also visible to all LLM reviewers.
 - **Gitignore filter** — LLM-generated paths checked with `git check-ignore` before write.
+- **Commit squashing** — all cycle commits squashed into one clean commit before the final
+  push. Subject is `[task-id] task title`, body lists each cycle's LLM summary.
+  Force-pushed with `--force-with-lease` so the open PR updates cleanly.
 
 ---
 
 ## Remaining
 
-### 1. Commit squashing before PR (high impact, low effort)
-
-**Problem:** the PR history shows every review cycle as a separate commit
-(`[issue-23] cycle 1: ...`, `[issue-23] cycle 2: ...`). Reviewers see noise, not intent.
-
-**Fix:** after the task loop ends, squash all task branch commits into one before
-pushing and creating the PR. In `run_task()`, after the loop:
-
-```python
-git rebase --autosquash -i <base_branch>
-# or:
-git reset --soft <base_branch>
-git commit -m "<clean summary from last cycle>"
-```
-
-The commit message should be the final `result["summary"]` plus a brief body
-listing what changed, not cycle logs.
+### 1. ✅ Commit squashing before PR — DONE
 
 ---
 

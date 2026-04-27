@@ -73,9 +73,13 @@ def fetch_github_issues(
     return tasks
 
 
-def gh_push_branch(branch: str) -> None:
-    log.info("Pushing branch %s to origin...", branch)
-    _run(config.GIT_CMD, ["push", "-u", "origin", branch], cwd=config.WORK_DIR)
+def gh_push_branch(branch: str, force: bool = False) -> None:
+    if force:
+        log.info("Force-pushing branch %s to origin...", branch)
+        _run(config.GIT_CMD, ["push", "--force-with-lease", "-u", "origin", branch], cwd=config.WORK_DIR)
+    else:
+        log.info("Pushing branch %s to origin...", branch)
+        _run(config.GIT_CMD, ["push", "-u", "origin", branch], cwd=config.WORK_DIR)
 
 
 def gh_create_or_get_pr(branch: str, base_branch: str, task: dict) -> tuple[int, str]:
