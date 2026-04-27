@@ -12,8 +12,9 @@ import tomllib
 import argparse
 import sys
 from datetime import datetime, UTC
+import concurrent.futures
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any
+from typing import Any, Optional
 import tempfile
 import base64
 
@@ -74,6 +75,52 @@ PERSPECTIVES: list[dict[str, str]] = [
         ),
     },
 ]
+# ... (other constants and helper functions) ...
+
+def run_tools(tools: list[dict], work_dir: Path, branch: str, task_id: str, timeout: int = 60) -> list[dict]:
+    """Run tool commands in parallel and return results."""
+    results = []
+
+    def run_tool(tool_cfg: dict) -> dict:
+        cmd = tool_cfg["command"]
+        cmd = cmd.replace("{work_dir}", str(work_dir))
+        cmd = cmd.replace("{branch}", branch)
+        cmd = cmd.replace("{task_id}", task_id)
+        try:
+            res = subprocess.run(
+                cmd, shell=True, capture_output=True, text=True, timeout=timeout, cwd=work_dir
+            )
+            stdout = res.stdout
+            stderr = res.stderr
+            exit_code = res.returncode
+        except subprocess.TimeoutExpired:
+            stdout = ""
+            stderr = "Tool timed out"
+            exit_code = -1
+
+        # Truncate output to ~4000 chars
+        max_len = 4000
+        if len(stdout) > max_len:
+            stdout = stdout[:2000] + "\n... [truncated] ...\n" + stdout[-2000:]
+        if len(stderr) > max_len:
+            stderr = stderr[:2000] + "\n... [truncated] ...\n" + stderr[-2000:]
+
+        return {
+            "name": tool_cfg["name"],
+            "stdout": stdout,
+            "stderr": stderr,
+            "exit_code": exit_code,
+            "status": "pass" if exit_code == 0 else "finding",
+        }
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(tools)) as executor:
+        futures = {executor.submit(run_tool, t): t for t in tools}
+        for future in concurrent.futures.as_completed(futures):
+            results.append(future.result())
+
+    return results
+
+
 
 REVIEW_SYSTEM = """You are a {role} named {name}.
 Your focus area: {focus}
@@ -284,6 +331,7 @@ def run_playwright_screenshots(cfg: dict, perspective: dict, cycle: int) -> list
             
     return screenshots
 
+
 def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) -> dict:
     system = REVIEW_SYSTEM.format(role=perspective["role"], name=perspective["name"])
     sep = "─" * 60
@@ -293,6 +341,22 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) 
         if doc_ctx
         else ""
     )
+
+    # Run tools if configured
+    tools = perspective.get("tools", [])
+    tool_results = []
+    if tools:
+        tool_results = run_tools(tools, WORK_DIR, branch, task["id"], timeout=60)
+
+    tool_output_str = ""
+    if tool_results:
+        tool_output_str = "\n\nTOOL RESULTS:\n"
+        for tr in tool_results:
+            tool_output_str += f"\n### {tr['name']} ({tr['status']})\n"
+            if tr['stdout']:
+                tool_output_str += f"```stdout\n{tr['stdout']}\n```\n"
+            if tr['stderr']:
+                tool_output_str += f"```stderr\n{tr['stderr']}\n```\n"
     
     screenshot_links = run_playwright_screenshots(cfg, perspective, cycle)
     if screenshot_links:
@@ -310,6 +374,7 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) 
             f"Task being implemented: {task['title']}\n"
             f"{task.get('description', '')}\n\n"
             f"Full diff (cycle {cycle}):\n{diff[:14000]}"
+            f"{tool_output_str}"
             f"{prompt_extra}"
         )},
     ]
@@ -321,6 +386,8 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) 
     ]
     if doc_ctx:
         ctx_parts.append(f"architecture [{len(doc_ctx)}]")
+    if tool_results:
+        ctx_parts.append(f"tools [{len(tool_results)}]")
     if screenshot_links:
         ctx_parts.append(f"screenshots [{len(screenshot_links)}]")
     log.info("  [%s] Context: %s", perspective["name"], ", ".join(ctx_parts))
@@ -358,6 +425,7 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) 
         }
 
     result["role"] = perspective["role"]
+    result["tool_results"] = tool_results  # Attach tool results for PR comment
     result["screenshot_links"] = screenshot_links
     return result
 
@@ -372,6 +440,8 @@ def run_all_reviews(diff: str, task: dict, cycle: int, cfg: dict) -> list[dict]:
     reviews: list[dict] = [{}] * len(perspectives)
     with ThreadPoolExecutor(max_workers=len(perspectives)) as executor:
         future_to_idx = {
+            executor.submit(run_review, diff, task, p, cycle, branch): (i, p)
+            for i, p in enumerate(perspectives)
             executor.submit(run_review, diff, task, p, cycle, cfg): (i, p) for i, p in enumerate(perspectives)
         }
         for future in as_completed(future_to_idx):
@@ -381,6 +451,73 @@ def run_all_reviews(diff: str, task: dict, cycle: int, cfg: dict) -> list[dict]:
             reviews[i] = r
     return reviews
 
+
+def format_review_comment(review: dict, cycle: int, tool_results: Optional[list[dict]] = None) -> str:
+    # ... (existing formatting logic) ...
+    verdict_icon = {
+        "approve": "✅",
+        "request_changes": "🔄",
+        "comment": "💬",
+    }.get(review.get("verdict"), "❓")
+
+    lines = [
+        f"## {verdict_icon} {review.get('perspective', 'Reviewer')} Review (Cycle {cycle})",
+        f"**Score:** {review.get('score', 'N/A')}/10",
+        f"**Verdict:** {review.get('verdict', 'N/A')}",
+        f"**Summary:** {review.get('summary', 'No summary provided')}",
+    ]
+
+    action_items = review.get("action_items", [])
+    if action_items:
+        lines.append("\n### Action Items")
+        for item in action_items:
+            if isinstance(item, dict):
+                file = item.get("file", "unknown")
+                line = item.get("line", "")
+                problem = item.get("problem", "")
+                fix = item.get("fix", "")
+                loc = f"{file}:{line}" if line else file
+                lines.append(f"- **{loc}**: {problem}")
+                if fix:
+                    lines.append(f"  - **Fix**: {fix}")
+            else:
+                lines.append(f"- {item}")
+
+    # Legacy compatibility
+    issues = review.get("issues", [])
+    suggestions = review.get("suggestions", [])
+    if issues:
+        lines.append("\n### Issues")
+        for issue in issues:
+            lines.append(f"- {issue}")
+    if suggestions:
+        lines.append("\n### Suggestions")
+        for suggestion in suggestions:
+            lines.append(f"- {suggestion}")
+
+    # Tool output block
+    if tool_results:
+        lines.append("\n<details>")
+        lines.append("<summary>Tool Output</summary>")
+        lines.append("")
+        for tr in tool_results:
+            lines.append(f"### {tr['name']} ({tr['status']})")
+            lines.append("")
+            if tr['stdout']:
+                lines.append(f"```stdout")
+                lines.append(tr['stdout'])
+                lines.append("```")
+                lines.append("")
+            if tr['stderr']:
+                lines.append(f"```stderr")
+                lines.append(tr['stderr'])
+                lines.append("```")
+                lines.append("")
+        lines.append("</details>")
+
+    return "\n".join(lines)
+
+# ... (rest of the file) ...
 def save_cycle(
     task_id: str,
     cycle: int,
