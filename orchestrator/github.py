@@ -1,16 +1,17 @@
 import json
 import logging
 import subprocess
+from pathlib import Path
 from typing import Optional
 
 from . import config
+from .executor import _run
 
 log = logging.getLogger(__name__)
 
 
 def gh_run(cmd: list[str], check: bool = True, cwd: Optional[str] = None) -> subprocess.CompletedProcess:
-    full_cmd = [config.GH_CMD] + cmd
-    return subprocess.run(full_cmd, capture_output=True, text=True, check=check, cwd=cwd)
+    return _run(config.GH_CMD, cmd, cwd=Path(cwd) if cwd else None, check=check)
 
 
 def detect_github_owner_repo(work_dir: str) -> tuple[str, str]:
