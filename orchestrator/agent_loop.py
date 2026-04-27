@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config
+from . import progress as _progress
 from .llm import _log_thinking, extract_json, ollama_chat
 from .tools import execute_tool
 
@@ -41,7 +42,7 @@ def run_agent_loop(
 
     for round_num in range(1, effective_max + 1):
         log.info("  [%s] agent round %d/%d", tag, round_num, effective_max)
-        raw = ollama_chat(history, temperature=0.1, model=model)
+        raw = ollama_chat(history, temperature=0.1, model=model, tag=tag)
         _log_thinking(raw, tag)
 
         parsed = extract_json(raw)
@@ -64,6 +65,7 @@ def run_agent_loop(
             if not isinstance(tool_args, dict):
                 tool_args = {}
 
+            _progress.tool_event(_progress.format_tool_label(tool_name, tool_args))
             result = execute_tool(tool_name, tool_args, work_dir, branch, task_id)
             if len(result) > _MAX_TOOL_OUTPUT_CHARS:
                 half = _MAX_TOOL_OUTPUT_CHARS // 2

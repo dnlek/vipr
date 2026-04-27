@@ -35,6 +35,7 @@ from .github import (
     github_configured,
 )
 from .autodetect import detect_project
+from .progress import StatusAwareHandler
 from .llm import check_ollama, load_project_docs, ollama_chat_json
 from .reviewer import run_all_reviews
 
@@ -713,7 +714,9 @@ PR approved when mean per-reviewer score <= --threshold (default 3.0).
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    handler = StatusAwareHandler()
+    handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
     signal.signal(signal.SIGINT, _sigint_handler)
 
     parser = build_arg_parser()

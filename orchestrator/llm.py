@@ -8,6 +8,7 @@ from typing import Any
 import requests
 
 from . import config
+from . import progress as _progress
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +37,7 @@ def ollama_chat(
     temperature: float = 0.3,
     max_tokens: int = 2048,
     model: str | None = None,
+    tag: str = "",
 ) -> str:
     effective_model = model or config.MODEL
     total_chars = sum(len(m.get("content", "")) for m in messages)
@@ -43,10 +45,8 @@ def ollama_chat(
         "ollama_chat → %d message(s) | ~%d tok | temp=%.2f | max_tokens=%d | model=%s",
         len(messages), total_chars // 4, temperature, max_tokens, effective_model,
     )
-    for i, m in enumerate(messages):
-        log.debug("  msg[%d] %s: %d chars", i, m["role"], len(m.get("content", "")))
 
-    result_holder: list[str | None] = [None]
+    result_holder: list[Any] = [None]
     exc_holder: list[BaseException | None] = [None]
 
     def _call() -> None:
@@ -66,21 +66,39 @@ def ollama_chat(
                 timeout=900,
             )
             resp.raise_for_status()
-            result_holder[0] = resp.json()["message"]["content"]
+            data = resp.json()
+            result_holder[0] = (
+                data.get("message", {}).get("content") or "",
+                data.get("prompt_eval_count", 0),
+                data.get("eval_count", 0),
+            )
         except BaseException as exc:
             exc_holder[0] = exc
 
-    t = threading.Thread(target=_call, daemon=True)
-    t.start()
-    while t.is_alive():
-        t.join(timeout=0.5)
-        if config._shutdown:
-            raise KeyboardInterrupt
-    if exc_holder[0] is not None:
-        raise exc_holder[0]
-    raw = result_holder[0]  # type: ignore[assignment]
-    log.debug("ollama_chat ← %d chars", len(raw) if raw else 0)
-    return raw  # type: ignore[return-value]
+    label = _progress.phase_label(tag) if tag else "Thinking"
+    content = ""
+    prompt_tokens = 0
+    compl_tokens = 0
+
+    with _progress.LiveStatus(label) as status:
+        t = threading.Thread(target=_call, daemon=True)
+        t.start()
+        while t.is_alive():
+            t.join(timeout=0.5)
+            if config._shutdown:
+                raise KeyboardInterrupt
+            status.tick()
+
+        if exc_holder[0] is not None:
+            raise exc_holder[0]
+
+        if result_holder[0] is not None:
+            content, prompt_tokens, compl_tokens = result_holder[0]
+
+        status.finish(prompt=prompt_tokens, compl=compl_tokens)
+
+    log.debug("ollama_chat ← %d chars", len(content))
+    return content
 
 
 def check_ollama() -> bool:
@@ -143,7 +161,7 @@ def ollama_chat_json(
     tag: str = "llm",
     model: str | None = None,
 ) -> Any:
-    raw = ollama_chat(messages, temperature, max_tokens=max_tokens, model=model)
+    raw = ollama_chat(messages, temperature, max_tokens=max_tokens, model=model, tag=tag)
     _log_thinking(raw, tag)
     result = extract_json(raw)
     if result is not None:
@@ -154,7 +172,7 @@ def ollama_chat_json(
         {"role": "assistant", "content": raw},
         {"role": "user", "content": "Reply with ONLY the JSON object. Start with { end with }."},
     ]
-    raw2 = ollama_chat(retry_messages, temperature=0.0, max_tokens=max_tokens, model=model)
+    raw2 = ollama_chat(retry_messages, temperature=0.0, max_tokens=max_tokens, model=model, tag=tag)
     _log_thinking(raw2, tag)
     return extract_json(raw2)
 
