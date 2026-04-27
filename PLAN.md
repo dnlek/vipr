@@ -21,35 +21,15 @@ Listed in priority order by quality impact.
 - **Syntax validation** — every `.py` file written or edited is validated with `ast.parse()`
   before the commit. Errors are surfaced as virtual tool failures (same format as real tool
   failures) and fed into the same fix loop, so they get corrected without an extra cycle.
+- **Planning pass** — `plan_task(task, repo_map)` runs before `implement()`. Returns
+  `{files_to_touch, new_files, approach, notes}`. Full file content is loaded only for
+  planned files (keeps implement context small). Configurable separate model via
+  `[models] plan` in `.orchestrator.toml` or `--plan-model`. Disable with `--no-plan`.
+  Own module (`orchestrator/planner.py`) with 15 unit tests.
 
 ---
 
 ## Remaining
-
-### 1. ✅ Commit squashing before PR — DONE
-
----
-
-### 2. ✅ Syntax validation before write — DONE
-
----
-
-### 3. Planning pass before implementation (medium effort, medium impact)
-
-**Problem:** `implement()` jumps straight to code. For tasks that touch multiple
-files the LLM sometimes heads in the wrong direction, requiring more review cycles
-to correct.
-
-**Fix:** add a `plan()` step before `implement()`:
-
-```
-plan(task, repo_map) -> {"files_to_touch": [...], "approach": "..."}
-```
-
-Output is a short JSON: which files need changes and why. Include this plan in the
-`implement()` prompt so the LLM starts with correct scope.
-
-Use a cheaper/faster model for the plan call if supported.
 
 ---
 
