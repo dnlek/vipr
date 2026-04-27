@@ -7,6 +7,8 @@ import signal
 import subprocess
 from pathlib import Path
 
+from . import config
+
 log = logging.getLogger(__name__)
 
 USER_SHELL = os.environ.get("SHELL", "/bin/bash")
@@ -101,3 +103,68 @@ def _run(
             result.returncode, cmd, result.stdout, result.stderr
         )
     return result
+
+
+def git_run(args: list[str], check: bool = True) -> subprocess.CompletedProcess:
+    return _run(config.GIT_CMD, args, cwd=config.WORK_DIR, check=check)
+
+
+def ensure_git_repo() -> None:
+    if (config.WORK_DIR / ".git").exists():
+        return
+    log.info("Initializing git repo in %s", config.WORK_DIR)
+    r = _run(config.GIT_CMD, ["init", "-b", "main"], cwd=config.WORK_DIR, check=False)
+    if r.returncode != 0:
+        _run(config.GIT_CMD, ["init"], cwd=config.WORK_DIR, check=False)
+    for key, val in [
+        ("user.email", "agent@overnight.local"),
+        ("user.name", "Overnight Agent"),
+    ]:
+        existing = _run(config.GIT_CMD, ["config", key], cwd=config.WORK_DIR, check=False)
+        if not existing.stdout.strip():
+            _run(config.GIT_CMD, ["config", "--local", key, val], cwd=config.WORK_DIR, check=False)
+    git_run(["commit", "--allow-empty", "-m", "chore: initial commit"])
+
+
+def create_task_branch(branch: str, base: str) -> None:
+    commit_all("chore: commit review artifacts")
+    r = _run(config.GIT_CMD, ["checkout", base], cwd=config.WORK_DIR, check=False)
+    if r.returncode != 0:
+        log.warning(
+            "git checkout %s failed: %s — cleaning working tree and retrying",
+            base, (r.stderr or r.stdout).strip(),
+        )
+        _run(config.GIT_CMD, ["clean", "-fd"], cwd=config.WORK_DIR, check=False)
+        git_run(["checkout", "-f", base])
+    result = git_run(["checkout", "-b", branch], check=False)
+    if result.returncode != 0:
+        git_run(["checkout", branch])
+    log.info("Branch: %s", branch)
+
+
+def commit_all(message: str) -> str | None:
+    if not git_run(["status", "--porcelain"]).stdout.strip():
+        return None
+    git_run(["add", "-A"])
+    git_run(["commit", "-m", message])
+    return git_run(["rev-parse", "HEAD"]).stdout.strip()
+
+
+def get_diff(base: str) -> str:
+    result = git_run(["diff", f"{base}...HEAD"], check=False)
+    return result.stdout or "(empty diff)"
+
+
+def write_files(files: list[dict]) -> None:
+    for f in files:
+        path = config.WORK_DIR / f["path"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f["content"], encoding="utf-8")
+        log.info("  wrote %s (%d chars)", f["path"], len(f["content"]))
+
+
+def merge_files(base: list[dict], updates: list[dict]) -> list[dict]:
+    index = {f["path"]: f for f in base}
+    for f in updates:
+        index[f["path"]] = f
+    return list(index.values())
