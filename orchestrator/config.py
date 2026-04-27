@@ -91,6 +91,12 @@ THRESHOLD: float = DEFAULT_THRESHOLD
 PROJECT_CONTEXT: str = ""
 _shutdown: bool = False
 
+# Tools that run after each cycle; failures are fed back as hard data for LLM fixes.
+# Each entry: {"name": str, "command": str, "timeout": int (optional, default 60)}
+# Commands support {work_dir}, {branch}, {task_id} substitutions.
+CYCLE_TOOLS: list[dict] = []
+MAX_TOOL_FIX_ATTEMPTS: int = 2
+
 
 def load_config_file(search_dirs: list[Path]) -> dict:
     for d in search_dirs:

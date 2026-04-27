@@ -82,6 +82,28 @@ Return ONLY a valid JSON object:
   "deferred": ["one-sentence reason per deferred item"]
 }"""
 
+TOOL_FIX_SYSTEM = """\
+You are an expert software engineer. Tool execution produced errors that must be fixed.
+The tool output below is ground truth — fix exactly what it reports, nothing more.
+Use the file content provided to write exact verbatim search strings.
+
+Output rules:
+- Changes to existing files → "edits" with search/replace blocks.
+  * "search" MUST be an EXACT verbatim substring of the file content shown.
+  * Include enough surrounding lines so the block is unique.
+- New files if genuinely required → "new_files" with full content.
+
+Return ONLY a valid JSON object:
+{
+  "new_files": [
+    {"path": "relative/path", "content": "<full content>"}
+  ],
+  "edits": [
+    {"path": "relative/path/existing.py", "search": "<exact verbatim text>", "replace": "<replacement>"}
+  ],
+  "summary": "one-line description of what was fixed"
+}"""
+
 
 def _sigint_handler(signum: int, frame: object) -> None:
     config._shutdown = True
@@ -250,6 +272,53 @@ def apply_fixes(
     return result
 
 
+def apply_tool_fixes(task: dict, failures: list[dict]) -> dict:
+    log.info("Requesting tool-failure fixes for: %s", [f["name"] for f in failures])
+    repo_map = build_repo_map(config.WORK_DIR)
+
+    # Extract file paths mentioned in failure output and include their content
+    import re as _re
+    mentioned: set[str] = set()
+    for f in failures:
+        for text in (f.get("stdout", ""), f.get("stderr", "")):
+            for m in _re.finditer(r"([\w./\\-]+\.py)(?::\d+)?", text):
+                mentioned.add(m.group(1))
+
+    file_contexts = ""
+    for fp in sorted(mentioned):
+        p = config.WORK_DIR / fp
+        if p.exists():
+            file_contexts += f"\n\n--- {fp} ---\n{p.read_text(encoding='utf-8')}"
+
+    failures_text = ""
+    for f in failures:
+        failures_text += f"\n### {f['name']} (exit {f['exit_code']})\n"
+        if f.get("stdout"):
+            failures_text += f"```stdout\n{f['stdout']}\n```\n"
+        if f.get("stderr"):
+            failures_text += f"```stderr\n{f['stderr']}\n```\n"
+
+    repo_map_block = f"{repo_map}\n\n" if repo_map else ""
+    result = ollama_chat_json(
+        [
+            {"role": "system", "content": TOOL_FIX_SYSTEM},
+            {"role": "user", "content": (
+                f"{repo_map_block}"
+                f"Task: {task['title']}\n\n"
+                f"Tool failures to fix (ground truth):\n{failures_text}"
+                f"{file_contexts}"
+            )},
+        ],
+        temperature=0.1,
+    )
+    if not result:
+        log.warning("Tool fix response did not parse — no changes")
+        return {"new_files": [], "edits": [], "summary": "parse error"}
+    if "files" in result and "new_files" not in result and "edits" not in result:
+        result["new_files"] = result.pop("files")
+    return result
+
+
 def save_task_summary(task: dict, cycles: list[dict], status: str) -> dict:
     out = config.REVIEWS_DIR / task["id"]
     out.mkdir(parents=True, exist_ok=True)
@@ -311,12 +380,51 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
                 log.warning("Could not apply %d edit(s) after LLM retry", len(still_failed))
 
         # Refresh current_files so apply_fixes in the next cycle sees up-to-date content
-        edit_refreshes = [
-            {"path": ep, "content": (config.WORK_DIR / ep).read_text(encoding="utf-8")}
-            for ep in {e["path"] for e in raw_edits}
-            if (config.WORK_DIR / ep).exists()
-        ]
-        current_files = merge_files(current_files, raw_new_files + edit_refreshes)
+        def _refresh_edits(edits: list[dict]) -> list[dict]:
+            return [
+                {"path": ep, "content": (config.WORK_DIR / ep).read_text(encoding="utf-8")}
+                for ep in {e["path"] for e in edits}
+                if (config.WORK_DIR / ep).exists()
+            ]
+
+        current_files = merge_files(current_files, raw_new_files + _refresh_edits(raw_edits))
+
+        # ── Tool execution + fix loop ─────────────────────────────────────────
+        cycle_tool_results: list[dict] = []
+        if config.CYCLE_TOOLS:
+            from .executor import run_tools
+            log.info("Running cycle tools...")
+            cycle_tool_results = run_tools(config.CYCLE_TOOLS, config.WORK_DIR, branch, task["id"])
+            failures = [t for t in cycle_tool_results if t["exit_code"] != 0]
+
+            for attempt in range(1, config.MAX_TOOL_FIX_ATTEMPTS + 1):
+                if not failures:
+                    break
+                log.info(
+                    "Tool failures: %s — fix attempt %d/%d",
+                    [f["name"] for f in failures], attempt, config.MAX_TOOL_FIX_ATTEMPTS,
+                )
+                fix = apply_tool_fixes(task, failures)
+                fix_new = filter_gitignored(fix.get("new_files", []))
+                fix_edits = fix.get("edits", [])
+                write_files(fix_new)
+                fix_failed = apply_edits(fix_edits, config.WORK_DIR)
+                if fix_failed:
+                    corrected = retry_edits_with_llm(fix_failed, config.WORK_DIR)
+                    apply_edits(corrected, config.WORK_DIR)
+                current_files = merge_files(current_files, fix_new + _refresh_edits(fix_edits))
+
+                cycle_tool_results = run_tools(
+                    config.CYCLE_TOOLS, config.WORK_DIR, branch, task["id"]
+                )
+                failures = [t for t in cycle_tool_results if t["exit_code"] != 0]
+
+            if failures:
+                log.warning(
+                    "Tools still failing after %d fix attempt(s): %s",
+                    config.MAX_TOOL_FIX_ATTEMPTS, [f["name"] for f in failures],
+                )
+        # ─────────────────────────────────────────────────────────────────────
 
         sha = commit_all(f"[{task['id']}] cycle {cycle}: {result.get('summary', 'update')}")
         if sha is None and cycle > 1:
@@ -335,7 +443,10 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
 
         diff = get_diff(base_branch)
         log.info("Running code reviews...")
-        reviews = run_all_reviews(diff, task, cycle, cfg={})
+        reviews = run_all_reviews(
+            diff, task, cycle,
+            cfg={"branch": branch, "cycle_tool_results": cycle_tool_results},
+        )
 
         from .storage import save_cycle
         total_score = save_cycle(task["id"], cycle, result, reviews, save_review_files=not use_gh)
@@ -440,6 +551,7 @@ PR approved when mean per-reviewer score <= --threshold (default 3.0).
     )
     parser.add_argument("--only", nargs="+", metavar="ID", help="Run only these task IDs")
     parser.add_argument("--no-check", action="store_true", help="Skip Ollama connectivity check")
+    parser.add_argument("--no-tools", action="store_true", help="Skip cycle tool execution")
     parser.add_argument(
         "--no-index",
         action="store_true",
@@ -502,6 +614,8 @@ def main() -> None:
     config.MAX_CYCLES = args.max_cycles
     config.THRESHOLD = args.threshold
     pr_base = args.pr_base or gh_cfg.get("pr_base") or None
+    if not args.no_tools:
+        config.CYCLE_TOOLS = cfg.get("cycle", {}).get("tools", [])
 
     using_github = args.tasks is None
 

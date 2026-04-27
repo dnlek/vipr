@@ -46,6 +46,19 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) 
             if tr["stderr"]:
                 tool_output_str += f"```stderr\n{tr['stderr']}\n```\n"
 
+    # Cycle-level tools ran once before reviews — hard ground truth, not opinion
+    cycle_tool_results = cfg.get("cycle_tool_results", [])
+    cycle_tool_str = ""
+    if cycle_tool_results:
+        cycle_tool_str = "\n\nCYCLE TOOL RESULTS (executed before this review — treat as ground truth):\n"
+        for tr in cycle_tool_results:
+            icon = "✅" if tr["exit_code"] == 0 else "❌"
+            cycle_tool_str += f"\n{icon} **{tr['name']}** (exit {tr['exit_code']})\n"
+            if tr.get("stdout"):
+                cycle_tool_str += f"```\n{tr['stdout']}\n```\n"
+            if tr.get("stderr"):
+                cycle_tool_str += f"```stderr\n{tr['stderr']}\n```\n"
+
     screenshot_links = run_playwright_screenshots(cfg, perspective, cycle)
     if screenshot_links:
         log.info("  [%s] Captured %d screenshot(s)", perspective["name"], len(screenshot_links))
@@ -66,6 +79,7 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) 
                 f"Task being implemented: {task['title']}\n"
                 f"{task.get('description', '')}\n\n"
                 f"Full diff (cycle {cycle}):\n{diff[:14000]}"
+                f"{cycle_tool_str}"
                 f"{tool_output_str}"
                 f"{prompt_extra}"
             ),
@@ -81,6 +95,8 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) 
         ctx_parts.append(f"architecture [{len(doc_ctx)}]")
     if tool_results:
         ctx_parts.append(f"tools [{len(tool_results)}]")
+    if cycle_tool_results:
+        ctx_parts.append(f"cycle_tools [{len(cycle_tool_results)}]")
     if screenshot_links:
         ctx_parts.append(f"screenshots [{len(screenshot_links)}]")
     log.info("  [%s] Context: %s", perspective["name"], ", ".join(ctx_parts))

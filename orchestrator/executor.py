@@ -26,9 +26,10 @@ def run_tools(
         cmd = cmd.replace("{work_dir}", str(work_dir))
         cmd = cmd.replace("{branch}", branch)
         cmd = cmd.replace("{task_id}", task_id)
+        tool_timeout = tool_cfg.get("timeout", timeout)
         try:
             res = subprocess.run(
-                cmd, shell=True, capture_output=True, text=True, timeout=timeout, cwd=work_dir
+                cmd, shell=True, capture_output=True, text=True, timeout=tool_timeout, cwd=work_dir
             )
             stdout = res.stdout
             stderr = res.stderr
