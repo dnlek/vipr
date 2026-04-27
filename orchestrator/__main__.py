@@ -34,6 +34,7 @@ from .github import (
     gh_push_branch,
     github_configured,
 )
+from .autodetect import detect_project
 from .llm import check_ollama, load_project_docs, ollama_chat_json
 from .reviewer import run_all_reviews
 
@@ -201,6 +202,10 @@ def implement(task: dict) -> dict:
         user_msg += f"\nNotes: {plan['notes']}"
     if plan["new_files"]:
         user_msg += f"\nNew files to create: {', '.join(plan['new_files'])}"
+    if config.PROJECT_PROFILE is not None:
+        profile_ctx = config.PROJECT_PROFILE.as_context_str()  # type: ignore[union-attr]
+        if profile_ctx:
+            user_msg += f"\n\n{profile_ctx}"
     if repo_map:
         user_msg += f"\n\n{repo_map}"
     if context_blocks:
@@ -666,6 +671,7 @@ PR approved when mean per-reviewer score <= --threshold (default 3.0).
     parser.add_argument("--only", nargs="+", metavar="ID", help="Run only these task IDs")
     parser.add_argument("--no-check", action="store_true", help="Skip Ollama connectivity check")
     parser.add_argument("--no-tools", action="store_true", help="Skip cycle tool execution")
+    parser.add_argument("--no-detect", action="store_true", help="Skip project stack auto-detection")
     parser.add_argument("--no-plan", action="store_true", help="Skip planning pass before implementation")
     parser.add_argument("--plan-model", default=None, help="Ollama model for planning (default: same as --model)")
     parser.add_argument("--agent-tools", action="store_true", help="Enable ReAct tool-use loop for all phases")
@@ -735,6 +741,22 @@ def main() -> None:
     pr_base = args.pr_base or gh_cfg.get("pr_base") or None
     if not args.no_tools:
         config.CYCLE_TOOLS = cfg.get("cycle", {}).get("tools", [])
+
+    # Auto-detect project stack (unless disabled)
+    if not args.no_detect:
+        try:
+            config.PROJECT_PROFILE = detect_project(config.WORK_DIR)
+            if not args.no_tools:
+                detected_tools = config.PROJECT_PROFILE.as_cycle_tools()  # type: ignore[union-attr]
+                if detected_tools:
+                    explicit_names = {t["name"] for t in config.CYCLE_TOOLS}
+                    extra = [t for t in detected_tools if t["name"] not in explicit_names]
+                    if extra:
+                        config.CYCLE_TOOLS = config.CYCLE_TOOLS + extra
+                        log.info("Auto-detected %d cycle tool(s) added", len(extra))
+        except Exception:
+            log.warning("Project auto-detection failed", exc_info=True)
+
     config.PLAN_ENABLED = not args.no_plan
     config.PLAN_MODEL = args.plan_model or cfg.get("models", {}).get("plan", "")
     agent_cfg = cfg.get("agent", {})

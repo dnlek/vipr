@@ -79,6 +79,7 @@ Reply with ONLY a JSON object matching this schema:
 # Mutable globals set by main() at startup
 WORK_DIR: Path = Path(".")
 REVIEWS_DIR: Path = Path("reviews")
+PROJECT_PROFILE: object = None  # ProjectProfile | None, set by main() after auto-detection
 GH_CMD: str = "gh"
 GIT_CMD: str = "git"
 GITHUB_OWNER: str = ""

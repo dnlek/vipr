@@ -16,6 +16,7 @@ from .config import (
     REVIEW_SYSTEM,
     load_config_file,
 )
+from .autodetect import detect_project, ProjectProfile, StackProfile
 from .editor import apply_edits, retry_edits_with_llm, split_large_edits
 from .executor import _run, run_tools
 from .repo_map import build_repo_map
@@ -100,6 +101,10 @@ __all__ = [
     "PERSPECTIVES",
     "REVIEW_SYSTEM",
     "load_config_file",
+    # autodetect
+    "detect_project",
+    "ProjectProfile",
+    "StackProfile",
     # editor
     "apply_edits",
     "retry_edits_with_llm",

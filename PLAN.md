@@ -38,6 +38,13 @@ Listed in priority order by quality impact.
   Tool subsets per phase: plan (read-only), implement (all), review (read-only).
   Enable with `--agent-tools` or `[agent] tools_enabled = true`. Tune with
   `--agent-max-rounds` / `[agent] max_rounds`. 32 unit tests in `tests/test_tools.py`.
+- **Project auto-detection** — `orchestrator/autodetect.py` scans the work directory
+  and immediate subdirectories on startup. Detects Python (uv/poetry/pipenv/pip),
+  Node.js (pnpm/yarn/bun/npm), Arduino/ESP32 (PlatformIO, ESP-IDF, arduino-cli),
+  and Makefile stacks. Monorepo-aware: deduplicates root stacks when same type found
+  in subdirs. Detected test/lint commands auto-populate `CYCLE_TOOLS` (explicit config
+  wins). Compact `## Project Stack` block injected into every `implement()` prompt.
+  Disable with `--no-detect`. 44 unit tests in `tests/test_autodetect.py`.
 
 ---
 
