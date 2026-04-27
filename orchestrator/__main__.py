@@ -1,6 +1,7 @@
 import argparse
 import json
 import logging
+import os
 import signal
 import sys
 from datetime import UTC, datetime
@@ -627,6 +628,16 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
     return save_task_summary(task, cycles, status)
 
 
+def _is_interactive() -> bool:
+    """Return True only when stdin is a terminal AND we are the foreground process group."""
+    if not sys.stdin.isatty():
+        return False
+    try:
+        return os.getpgrp() == os.tcgetpgrp(sys.stdin.fileno())
+    except OSError:
+        return False
+
+
 def _prompt(msg: str) -> str:
     """Print an interactive prompt and return the first char of the response, lowercased."""
     try:
@@ -725,7 +736,7 @@ def resume_open_prs(base_branch: str) -> bool:
 
     Returns True if the user chose to exit lopr.
     """
-    if not github_configured() or not sys.stdin.isatty():
+    if not github_configured() or not _is_interactive():
         return False
 
     log.info("Checking for open lopr PR(s) from previous runs...")
