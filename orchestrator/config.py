@@ -1,101 +1,17 @@
-import logging
-import tomllib
+import toml
 from pathlib import Path
 
-log = logging.getLogger(__name__)
-
-DEFAULT_MODEL = "qwen3.6:35b-a3b-q8_0"
-DEFAULT_MAX_CYCLES = 3
-DEFAULT_THRESHOLD = 3.0
-OLLAMA_URL = "http://localhost:11434"
-DOC_FILES = ["ARCHITECTURE.md", "MANIFESTO.md", "CONTRIBUTING.md", "DECISIONS.md"]
-
-PERSPECTIVES: list[dict[str, str]] = [
-    {
-        "name": "security",
-        "role": "Security Engineer",
-        "focus": (
-            "vulnerabilities, authentication/authorization flaws, injection risks, "
-            "OWASP Top 10, secrets exposure, insecure deserialization, SSRF"
-        ),
-    },
-    {
-        "name": "architecture",
-        "role": "Software Architect",
-        "focus": (
-            "SOLID principles, coupling/cohesion, design patterns, separation of concerns, "
-            "scalability, extensibility, dependency management"
-        ),
-    },
-    {
-        "name": "code_quality",
-        "role": "Senior Developer",
-        "focus": (
-            "code smells, naming clarity, cyclomatic complexity, duplication, "
-            "readability, dead code, over-engineering"
-        ),
-    },
-    {
-        "name": "qa",
-        "role": "QA Engineer",
-        "focus": (
-            "test coverage, edge cases, error handling, input validation, "
-            "test quality, missing assertions, flakiness risks"
-        ),
-    },
-    {
-        "name": "design",
-        "role": "API/UX Designer",
-        "focus": (
-            "API ergonomics, interface clarity, consistency, developer experience, "
-            "documentation completeness, backward compatibility"
-        ),
-    },
-    {
-        "name": "generic",
-        "role": "Technical Reviewer",
-        "focus": (
-            "overall change quality, correctness, completeness, whether the change "
-            "aligns with the task description and project architecture"
-        ),
-    },
-]
-
-REVIEW_SYSTEM = """You are a {role} named {name}.
-Your focus area: {focus}
-
-Review the provided diff carefully. Identify issues, suggest improvements, and assign a score.
-Reply with ONLY a JSON object matching this schema:
-{{
-  "perspective": "string",
-  "role": "string",
-  "score": number,
-  "verdict": "approve" | "request_changes",
-  "summary": "string",
-  "action_items": [{{"file": "string", "line": number|null, "problem": "string", "fix": "string"}}]
-}}
-"""
-
-# Mutable globals set by main() at startup
-WORK_DIR: Path = Path(".")
-REVIEWS_DIR: Path = Path("reviews")
-GH_CMD: str = "gh"
-GIT_CMD: str = "git"
-GITHUB_OWNER: str = ""
-GITHUB_REPO: str = ""
-GITHUB_ISSUE_LABELS: list[str] = []
-GITHUB_ISSUE_STATE: str = "open"
-MODEL: str = DEFAULT_MODEL
-MAX_CYCLES: int = DEFAULT_MAX_CYCLES
-THRESHOLD: float = DEFAULT_THRESHOLD
-PROJECT_CONTEXT: str = ""
-_shutdown: bool = False
+DEFAULT_DOC_THRESHOLD = 0.45
 
 
-def load_config_file(search_dirs: list[Path]) -> dict:
-    for d in search_dirs:
-        cfg_path = d / ".orchestrator.toml"
-        if cfg_path.exists():
-            with cfg_path.open("rb") as f:
-                return tomllib.load(f)
+def load_config(config_path: str = ".orchestrator.toml") -> dict:
+    if Path(config_path).exists():
+        with open(config_path) as f:
+            return toml.load(f)
     return {}
+
+
+def get_doc_threshold(cli_value: float | None, config: dict) -> float:
+    if cli_value is not None:
+        return cli_value
+    return config.get("context", {}).get("doc_threshold", DEFAULT_DOC_THRESHOLD)
