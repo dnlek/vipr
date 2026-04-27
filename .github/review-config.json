@@ -12,5 +12,10 @@
   "thresholds": {
     "pass": 1,
     "fail": 0
+  },
+  "prerequisites": {
+    "check_before_review": true,
+    "mention_in_review": true,
+    "block_on_unmerged": false
   }
 }
