@@ -97,6 +97,11 @@ _shutdown: bool = False
 CYCLE_TOOLS: list[dict] = []
 MAX_TOOL_FIX_ATTEMPTS: int = 2
 
+# Planning pass before implementation
+PLAN_ENABLED: bool = True
+# Model used for planning; empty string means fall back to MODEL
+PLAN_MODEL: str = ""
+
 
 def load_config_file(search_dirs: list[Path]) -> dict:
     for d in search_dirs:

@@ -23,6 +23,7 @@ from .executor import (
     write_files,
 )
 from .repo_map import build_repo_map
+from .planner import plan_task
 from .github import (
     detect_github_owner_repo,
     fetch_github_issues,
@@ -167,19 +168,35 @@ def run_preflight_checks(need_gh: bool) -> None:
 
 def implement(task: dict) -> dict:
     log.info("Implementing: %s", task["title"])
-    context_blocks = ""
-    for fp in task.get("files", []):
-        p = config.WORK_DIR / fp
-        if p.exists():
-            context_blocks += f"\n\n--- {fp} (existing) ---\n{p.read_text()}"
-
     repo_map = build_repo_map(config.WORK_DIR)
 
+    # Planning pass: identifies which files to touch and the approach.
+    # The plan's file list drives targeted file content loading, keeping context small.
+    plan = plan_task(task, repo_map)
+
+    # Load full content only for files the planner identified + any explicitly listed in task.
+    files_to_load: list[str] = list(plan["files_to_touch"])
+    for fp in task.get("files", []):
+        if fp not in files_to_load:
+            files_to_load.append(fp)
+
+    context_blocks = ""
+    for fp in files_to_load:
+        p = config.WORK_DIR / fp
+        if p.exists():
+            context_blocks += f"\n\n--- {fp} (existing) ---\n{p.read_text(encoding='utf-8')}"
+
     user_msg = f"Task: {task['title']}\n\n{task['description']}"
+    if plan["approach"]:
+        user_msg += f"\n\nApproach: {plan['approach']}"
+    if plan["notes"]:
+        user_msg += f"\nNotes: {plan['notes']}"
+    if plan["new_files"]:
+        user_msg += f"\nNew files to create: {', '.join(plan['new_files'])}"
     if repo_map:
         user_msg += f"\n\n{repo_map}"
     if context_blocks:
-        user_msg += f"\n\nExplicit file context:{context_blocks}"
+        user_msg += f"\n\nFile content (use verbatim for search strings):{context_blocks}"
     if config.PROJECT_CONTEXT:
         user_msg = (
             f"PROJECT ARCHITECTURE AND CONSTRAINTS (read carefully and follow strictly):\n"
@@ -622,6 +639,8 @@ PR approved when mean per-reviewer score <= --threshold (default 3.0).
     parser.add_argument("--only", nargs="+", metavar="ID", help="Run only these task IDs")
     parser.add_argument("--no-check", action="store_true", help="Skip Ollama connectivity check")
     parser.add_argument("--no-tools", action="store_true", help="Skip cycle tool execution")
+    parser.add_argument("--no-plan", action="store_true", help="Skip planning pass before implementation")
+    parser.add_argument("--plan-model", default=None, help="Ollama model for planning (default: same as --model)")
     parser.add_argument(
         "--no-index",
         action="store_true",
@@ -686,6 +705,8 @@ def main() -> None:
     pr_base = args.pr_base or gh_cfg.get("pr_base") or None
     if not args.no_tools:
         config.CYCLE_TOOLS = cfg.get("cycle", {}).get("tools", [])
+    config.PLAN_ENABLED = not args.no_plan
+    config.PLAN_MODEL = args.plan_model or cfg.get("models", {}).get("plan", "")
 
     using_github = args.tasks is None
 

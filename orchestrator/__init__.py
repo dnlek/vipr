@@ -19,6 +19,7 @@ from .config import (
 from .editor import apply_edits, retry_edits_with_llm
 from .executor import _run, run_tools
 from .repo_map import build_repo_map
+from .planner import plan_task, PLAN_SYSTEM
 from .github import (
     format_cycle_summary_comment,
     format_review_comment,
@@ -98,6 +99,9 @@ __all__ = [
     "run_tools",
     # repo_map
     "build_repo_map",
+    # planner
+    "plan_task",
+    "PLAN_SYSTEM",
     # github
     "format_cycle_summary_comment",
     "format_review_comment",

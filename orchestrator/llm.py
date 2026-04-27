@@ -32,12 +32,16 @@ def doc_retrieve(query: str) -> str:
 
 
 def ollama_chat(
-    messages: list[dict], temperature: float = 0.3, max_tokens: int = 2048
+    messages: list[dict],
+    temperature: float = 0.3,
+    max_tokens: int = 2048,
+    model: str | None = None,
 ) -> str:
+    effective_model = model or config.MODEL
     total_chars = sum(len(m.get("content", "")) for m in messages)
     log.debug(
-        "ollama_chat → %d message(s) | ~%d tok | temp=%.2f | max_tokens=%d",
-        len(messages), total_chars // 4, temperature, max_tokens,
+        "ollama_chat → %d message(s) | ~%d tok | temp=%.2f | max_tokens=%d | model=%s",
+        len(messages), total_chars // 4, temperature, max_tokens, effective_model,
     )
     for i, m in enumerate(messages):
         log.debug("  msg[%d] %s: %d chars", i, m["role"], len(m.get("content", "")))
@@ -50,7 +54,7 @@ def ollama_chat(
             resp = requests.post(
                 f"{config.OLLAMA_URL}/api/chat",
                 json={
-                    "model": config.MODEL,
+                    "model": effective_model,
                     "messages": messages,
                     "stream": False,
                     "options": {
@@ -133,9 +137,13 @@ def extract_json(raw: str) -> dict | None:
 
 
 def ollama_chat_json(
-    messages: list[dict], temperature: float = 0.2, max_tokens: int = 8192, tag: str = "llm"
+    messages: list[dict],
+    temperature: float = 0.2,
+    max_tokens: int = 8192,
+    tag: str = "llm",
+    model: str | None = None,
 ) -> Any:
-    raw = ollama_chat(messages, temperature, max_tokens=max_tokens)
+    raw = ollama_chat(messages, temperature, max_tokens=max_tokens, model=model)
     _log_thinking(raw, tag)
     result = extract_json(raw)
     if result is not None:
@@ -146,7 +154,7 @@ def ollama_chat_json(
         {"role": "assistant", "content": raw},
         {"role": "user", "content": "Reply with ONLY the JSON object. Start with { end with }."},
     ]
-    raw2 = ollama_chat(retry_messages, temperature=0.0, max_tokens=max_tokens)
+    raw2 = ollama_chat(retry_messages, temperature=0.0, max_tokens=max_tokens, model=model)
     _log_thinking(raw2, tag)
     return extract_json(raw2)
 
