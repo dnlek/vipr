@@ -120,6 +120,8 @@ Return ONLY a valid JSON object:
 
 def _sigint_handler(signum: int, frame: object) -> None:
     config._shutdown = True
+    print("\nShutting down — waiting for current operation to finish...", flush=True)
+    signal.default_int_handler(signum, frame)  # raises KeyboardInterrupt immediately
 
 
 def run_preflight_checks(need_gh: bool) -> None:
