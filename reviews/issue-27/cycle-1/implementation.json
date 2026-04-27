@@ -1,0 +1,8 @@
+{
+  "summary": "Implemented delta context mode to send unified diffs instead of full file contents on fix cycles 2+, with fallback to full content and a --no-delta-context flag.",
+  "notes": "Uses difflib.unified_diff for delta computation, tracks prev_files across cycles in executor, and falls back to full content if delta exceeds original size.",
+  "files_written": [
+    "orchestrator/__main__.py",
+    "orchestrator/executor.py"
+  ]
+}

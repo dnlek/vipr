@@ -1,0 +1,17 @@
+{
+  "task_id": "issue-23",
+  "task_title": "Session branch mode: batch task PRs into a single reviewable branch",
+  "status": "good_to_go",
+  "good_to_go": true,
+  "completed_at": "2026-04-27T07:19:58.528402+00:00",
+  "cycles_completed": 1,
+  "scores_per_cycle": [
+    0
+  ],
+  "avg_scores_per_cycle": [
+    0.0
+  ],
+  "final_score": 0,
+  "final_avg_score": 0.0,
+  "threshold": 3.0
+}

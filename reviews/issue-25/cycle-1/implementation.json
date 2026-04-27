@@ -1,0 +1,10 @@
+{
+  "summary": "Implemented token-aware context sizing by adding a token estimator, exposing num_ctx as a CLI/config option, and replacing hardcoded truncations with budget-aware logic in reviewer.py and __main__.py.",
+  "notes": "Used a character-to-token heuristic (chars / 3.5) as a fallback for tiktoken to avoid hard dependencies, and applied conservative token-to-char conversion (tokens * 3) for truncation limits.",
+  "files_written": [
+    "orchestrator/config.py",
+    "orchestrator/llm.py",
+    "orchestrator/reviewer.py",
+    "orchestrator/__main__.py"
+  ]
+}

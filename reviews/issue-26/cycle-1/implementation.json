@@ -1,0 +1,10 @@
+{
+  "summary": "Implemented relevance-gated architecture doc injection with per-perspective retrieval, configurable similarity threshold, and CLI/TOML exposure.",
+  "notes": "Replaced unconditional doc injection with score-based filtering, moved retrieval inside the perspective loop to isolate focus areas, and added --no-index fallback to preserve legacy BM25 behavior.",
+  "files_written": [
+    "orchestrator/storage.py",
+    "orchestrator/config.py",
+    "orchestrator/__main__.py",
+    "orchestrator/reviewer.py"
+  ]
+}

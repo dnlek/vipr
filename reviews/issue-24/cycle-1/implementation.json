@@ -1,0 +1,10 @@
+{
+  "summary": "Implemented LLMUsage dataclass, updated llm.py to return token counts, added per-call logging in reviewer.py and __main__.py, aggregated per-cycle/per-task usage in executor.py, and added run summary table.",
+  "notes": "Replaced character-count logging with chars/3.5 estimation, aligned all log formats to exact prompt specifications, and ensured usage tuples are unpacked at every call site.",
+  "files_written": [
+    "orchestrator/llm.py",
+    "orchestrator/reviewer.py",
+    "orchestrator/executor.py",
+    "orchestrator/__main__.py"
+  ]
+}
