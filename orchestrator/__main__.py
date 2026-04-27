@@ -5,7 +5,7 @@ from pathlib import Path
 
 from . import config
 from .config import DEFAULT_MAX_CYCLES, DEFAULT_MODEL, DEFAULT_THRESHOLD, load_config_file
-from .github import format_review_comment
+from .github import detect_github_owner_repo, format_review_comment
 from .reviewer import run_all_reviews
 
 log = logging.getLogger(__name__)
@@ -75,13 +75,20 @@ def main() -> None:
         cfg_search.insert(0, Path(args.tasks).parent.resolve())
     cfg = load_config_file(cfg_search)
 
+    tool_cfg = cfg.get("tools", {})
+    config.GH_CMD = args.gh_cmd or tool_cfg.get("gh_cmd", "gh")
+    config.GIT_CMD = args.git_cmd or tool_cfg.get("git_cmd", "git")
+
     gh_cfg = cfg.get("github", {})
     config.GITHUB_OWNER = args.github_owner or gh_cfg.get("owner", "")
     config.GITHUB_REPO = args.github_repo or gh_cfg.get("repo", "")
 
     if not config.GITHUB_OWNER or not config.GITHUB_REPO:
-        log.error("GitHub owner/repo not configured. Set in .orchestrator.toml or via CLI.")
-        sys.exit(1)
+        log.info("GitHub owner/repo not configured, auto-detecting from remote...")
+        config.GITHUB_OWNER, config.GITHUB_REPO = detect_github_owner_repo(str(config.WORK_DIR))
+        if not config.GITHUB_OWNER or not config.GITHUB_REPO:
+            log.error("Could not detect GitHub owner/repo. Set in .orchestrator.toml or via --github-owner/--github-repo.")
+            sys.exit(1)
 
     log.info("Starting Lopr Orchestrator...")
     log.info("Owner: %s, Repo: %s", config.GITHUB_OWNER, config.GITHUB_REPO)

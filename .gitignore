@@ -1,4 +1,5 @@
 agent.log
 reviews/
-__pychache__/
+__pycache__/
+orchestrator/__pycache__/
 lopr.egg-info/
