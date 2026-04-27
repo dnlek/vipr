@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import subprocess
 from pathlib import Path
 from typing import Optional
@@ -22,6 +23,104 @@ def detect_github_owner_repo(work_dir: str) -> tuple[str, str]:
     owner = data.get("owner", {}).get("login", "")
     name = data.get("name", "")
     return owner, name
+
+
+def github_configured() -> bool:
+    return bool(config.GITHUB_OWNER and config.GITHUB_REPO)
+
+
+def fetch_github_issues(
+    labels: list[str] | None = None,
+    state: str = "open",
+) -> list[dict]:
+    args = [
+        "issue", "list",
+        "--json", "number,title,body,labels",
+        "--state", state,
+        "--limit", "100",
+    ]
+    if config.GITHUB_OWNER and config.GITHUB_REPO:
+        args += ["--repo", f"{config.GITHUB_OWNER}/{config.GITHUB_REPO}"]
+    if labels:
+        for label in labels:
+            args += ["--label", label]
+
+    log.info(
+        "Fetching GitHub issues (repo=%s/%s state=%s labels=%s)...",
+        config.GITHUB_OWNER or "auto", config.GITHUB_REPO or "auto", state, labels or [],
+    )
+    result = gh_run(args)
+    issues = json.loads(result.stdout)
+
+    if not issues:
+        log.warning("No issues found — check state/labels filters")
+        return []
+
+    tasks = []
+    for issue in issues:
+        body = (issue.get("body") or "").strip()
+        tasks.append({
+            "id": f"issue-{issue['number']}",
+            "title": issue["title"],
+            "description": body or f"Implement: {issue['title']}",
+            "tags": [lb["name"] for lb in issue.get("labels", [])],
+            "files": [],
+            "_github_issue_number": issue["number"],
+        })
+        log.info("  #%d: %s", issue["number"], issue["title"])
+
+    log.info("Fetched %d issue(s) as tasks", len(tasks))
+    return tasks
+
+
+def gh_push_branch(branch: str) -> None:
+    log.info("Pushing branch %s to origin...", branch)
+    _run(config.GIT_CMD, ["push", "-u", "origin", branch], cwd=config.WORK_DIR)
+
+
+def gh_create_or_get_pr(branch: str, base_branch: str, task: dict) -> tuple[int, str]:
+    repo_flag = ["--repo", f"{config.GITHUB_OWNER}/{config.GITHUB_REPO}"]
+
+    existing = gh_run(
+        ["pr", "list", "--head", branch, "--json", "number,url", "--limit", "1", *repo_flag],
+        check=False,
+    )
+    if existing.returncode == 0:
+        prs = json.loads(existing.stdout or "[]")
+        if prs:
+            log.info("Found existing PR #%d: %s", prs[0]["number"], prs[0]["url"])
+            return prs[0]["number"], prs[0]["url"]
+
+    issue_num = task.get("_github_issue_number")
+    close_ref = f"\n\nCloses #{issue_num}" if issue_num else ""
+    body = (
+        f"{task.get('description', task['title'])}"
+        f"{close_ref}\n\n"
+        f"---\n*Automated by lopr orchestrator — model: {config.MODEL}*"
+    )
+
+    result = gh_run(
+        [
+            "pr", "create",
+            "--title", task["title"],
+            "--body", body,
+            "--base", base_branch,
+            "--head", branch,
+            *repo_flag,
+        ]
+    )
+    pr_url = result.stdout.strip()
+    log.info("Created PR: %s", pr_url)
+
+    m = re.search(r"/pull/(\d+)", pr_url)
+    if not m:
+        raise RuntimeError(f"Could not parse PR number from: {pr_url}")
+    return int(m.group(1)), pr_url
+
+
+def gh_post_comment(pr_number: int, body: str) -> None:
+    repo_flag = ["--repo", f"{config.GITHUB_OWNER}/{config.GITHUB_REPO}"]
+    gh_run(["pr", "comment", str(pr_number), "--body", body, *repo_flag])
 
 
 def gh_fetch_pr_comments(pr_number: int) -> str:

@@ -7,6 +7,8 @@ log = logging.getLogger(__name__)
 DEFAULT_MODEL = "qwen3.6:35b-a3b-q8_0"
 DEFAULT_MAX_CYCLES = 3
 DEFAULT_THRESHOLD = 3.0
+OLLAMA_URL = "http://localhost:11434"
+DOC_FILES = ["ARCHITECTURE.md", "MANIFESTO.md", "CONTRIBUTING.md", "DECISIONS.md"]
 
 PERSPECTIVES: list[dict[str, str]] = [
     {
@@ -81,6 +83,13 @@ GH_CMD: str = "gh"
 GIT_CMD: str = "git"
 GITHUB_OWNER: str = ""
 GITHUB_REPO: str = ""
+GITHUB_ISSUE_LABELS: list[str] = []
+GITHUB_ISSUE_STATE: str = "open"
+MODEL: str = DEFAULT_MODEL
+MAX_CYCLES: int = DEFAULT_MAX_CYCLES
+THRESHOLD: float = DEFAULT_THRESHOLD
+PROJECT_CONTEXT: str = ""
+_shutdown: bool = False
 
 
 def load_config_file(search_dirs: list[Path]) -> dict:
