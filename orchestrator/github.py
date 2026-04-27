@@ -182,6 +182,71 @@ def gh_fetch_pr_comments(pr_number: int) -> str:
     return "\n\n---\n\n".join(parts)
 
 
+# Patterns that identify lopr-generated bot comments (not human feedback)
+_LOPR_BOT_MARKERS = [
+    "**Score:**",
+    "**Verdict:**",
+    "Automated by lopr orchestrator",
+    "### Cycle ",
+    "## ✅ PR Approved",
+    "## ⚠️ Max cycles reached",
+    "Avg score:",
+    "All review cycle",
+    "Manual review required",
+]
+
+
+def find_open_lopr_prs() -> list[dict]:
+    """Return open PRs whose head branch was created by lopr (starts with 'task/')."""
+    if not github_configured():
+        return []
+    repo_flag = ["--repo", f"{config.GITHUB_OWNER}/{config.GITHUB_REPO}"]
+    result = gh_run(
+        [
+            "pr", "list",
+            "--json", "number,title,headRefName,baseRefName,url,body",
+            "--state", "open",
+            "--limit", "50",
+            *repo_flag,
+        ],
+        check=False,
+    )
+    if result.returncode != 0:
+        return []
+    prs = json.loads(result.stdout or "[]")
+    return [p for p in prs if p.get("headRefName", "").startswith("task/")]
+
+
+def gh_fetch_human_comments(pr_number: int) -> str:
+    """
+    Fetch PR comments, filtering out lopr-generated bot content.
+    Returns only genuine human feedback as a combined string.
+    """
+    all_text = gh_fetch_pr_comments(pr_number)
+    if not all_text:
+        return ""
+    parts = all_text.split("\n\n---\n\n")
+    human_parts = [
+        p for p in parts
+        if not any(marker in p for marker in _LOPR_BOT_MARKERS)
+    ]
+    return "\n\n---\n\n".join(human_parts)
+
+
+def gh_merge_pr(pr_number: int) -> bool:
+    """Squash-merge a PR and delete its head branch. Returns True on success."""
+    repo_flag = ["--repo", f"{config.GITHUB_OWNER}/{config.GITHUB_REPO}"]
+    result = gh_run(
+        ["pr", "merge", str(pr_number), "--squash", "--delete-branch", *repo_flag],
+        check=False,
+    )
+    if result.returncode != 0:
+        log.warning("gh pr merge #%d failed: %s", pr_number, result.stderr.strip())
+        return False
+    log.info("Merged PR #%d", pr_number)
+    return True
+
+
 def format_review_comment(
     review: dict, cycle: int, tool_results: Optional[list[dict]] = None
 ) -> str:
