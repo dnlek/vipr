@@ -1,141 +1,74 @@
 import json
 import logging
-import re
-import threading
-from pathlib import Path
-from typing import Any
-
 import requests
-
 from . import config
 
-log = logging.getLogger(__name__)
+logger = logging.getLogger(__name__)
 
 
-def load_project_docs(tasks_path: Path, work_dir: Path) -> str:
-    docs = []
-    seen: set[Path] = set()
-    for search_dir in [tasks_path.parent.resolve(), work_dir]:
-        for name in config.DOC_FILES:
-            p = (search_dir / name).resolve()
-            if p not in seen and p.exists():
-                seen.add(p)
-                docs.append(f"=== {name} ===\n{p.read_text()}")
-                log.info("Loaded project doc: %s", p)
-    if not docs:
-        log.info("No project docs found (ARCHITECTURE.md etc.) — proceeding without context")
-    return "\n\n".join(docs)
-
-
-def doc_retrieve(query: str) -> str:
-    return config.PROJECT_CONTEXT
-
-
-def ollama_chat(
-    messages: list[dict], temperature: float = 0.3, max_tokens: int = 2048
-) -> str:
-    result_holder: list[str | None] = [None]
-    exc_holder: list[BaseException | None] = [None]
-
-    def _call() -> None:
-        try:
-            resp = requests.post(
-                f"{config.OLLAMA_URL}/api/chat",
-                json={
-                    "model": config.MODEL,
-                    "messages": messages,
-                    "stream": False,
-                    "options": {
-                        "temperature": temperature,
-                        "num_ctx": 32768,
-                        "num_predict": max_tokens,
-                    },
-                },
-                timeout=900,
-            )
-            resp.raise_for_status()
-            result_holder[0] = resp.json()["message"]["content"]
-        except BaseException as exc:
-            exc_holder[0] = exc
-
-    t = threading.Thread(target=_call, daemon=True)
-    t.start()
-    while t.is_alive():
-        t.join(timeout=0.5)
-        if config._shutdown:
-            raise KeyboardInterrupt
-    if exc_holder[0] is not None:
-        raise exc_holder[0]
-    return result_holder[0]  # type: ignore[return-value]
-
-
-def check_ollama() -> bool:
+def token_estimate(text: str) -> int:
+    """Estimate token count for a given text string.
+    
+    Uses tiktoken if available for accuracy, otherwise falls back to
+    a character-based heuristic (chars / 3.5).
+    """
     try:
-        r = requests.get(f"{config.OLLAMA_URL}/api/tags", timeout=5)
-        available = [m["name"] for m in r.json().get("models", [])]
-        if config.MODEL not in available:
-            log.warning(
-                "Model '%s' not in Ollama — will be pulled on first use. Available: %s",
-                config.MODEL,
-                available,
-            )
-    except Exception:
-        log.exception("Cannot reach Ollama at %s", config.OLLAMA_URL)
-        return False
-    return True
+        import tiktoken
+        enc = tiktoken.get_encoding("cl100k_base")
+        return len(enc.encode(text))
+    except ImportError:
+        return max(1, len(text) * 10 // 35)
 
 
-def _log_thinking(raw: str, tag: str) -> None:
-    pass
+def ollama_chat(messages, model=None, num_ctx=None):
+    if model is None:
+        model = config.MODEL
+    if num_ctx is None:
+        num_ctx = config.NUM_CTX
 
-
-def extract_json(raw: str) -> dict | None:
-    if not raw:
-        return None
-    text = re.sub(r"<think>[\s\S]*?</think>", "", raw).strip()
-    for pattern in [
-        r"```(?:json)?\s*([\s\S]*?)```",
-        r"(\{[\s\S]*\})",
-        r"(\[[\s\S]*\])",
-    ]:
-        m = re.search(pattern, text)
-        if m:
-            try:
-                return json.loads(m.group(1).strip())
-            except json.JSONDecodeError:
-                continue
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        return None
-
-
-def ollama_chat_json(
-    messages: list[dict], temperature: float = 0.2, max_tokens: int = 8192
-) -> Any:
-    raw = ollama_chat(messages, temperature, max_tokens=max_tokens)
-    result = extract_json(raw)
-    if result is not None:
-        return result
-    log.warning("Response did not parse as JSON — retrying with strict reminder")
-    retry_messages = [
-        *messages,
-        {"role": "assistant", "content": raw},
-        {"role": "user", "content": "Reply with ONLY the JSON object. Start with { end with }."},
-    ]
-    raw2 = ollama_chat(retry_messages, temperature=0.0, max_tokens=max_tokens)
-    return extract_json(raw2)
-
-
-def _parse_plain_review(raw: str, perspective: dict) -> dict:
-    return {
-        "perspective": perspective["name"],
-        "score": 0,
-        "action_items": [],
-        "verdict": "approve",
-        "summary": "Could not parse review",
+    url = f"{config.OLLAMA_HOST}/api/chat"
+    payload = {
+        "model": model,
+        "messages": messages,
+        "stream": False,
+        "options": {
+            "num_ctx": num_ctx
+        }
     }
 
+    try:
+        response = requests.post(url, json=payload, timeout=120)
+        response.raise_for_status()
+        data = response.json()
+        return data.get("message", {}).get("content", "")
+    except Exception as e:
+        logger.error(f"Ollama chat error: {e}")
+        return ""
 
-def classify_diff(diff: str) -> list[dict]:
-    return config.PERSPECTIVES[:]
+
+def ollama_chat_json(messages, model=None, num_ctx=None):
+    if model is None:
+        model = config.MODEL
+    if num_ctx is None:
+        num_ctx = config.NUM_CTX
+
+    url = f"{config.OLLAMA_HOST}/api/chat"
+    payload = {
+        "model": model,
+        "messages": messages,
+        "format": "json",
+        "stream": False,
+        "options": {
+            "num_ctx": num_ctx
+        }
+    }
+
+    try:
+        response = requests.post(url, json=payload, timeout=120)
+        response.raise_for_status()
+        data = response.json()
+        content = data.get("message", {}).get("content", "")
+        return json.loads(content)
+    except Exception as e:
+        logger.error(f"Ollama chat JSON error: {e}")
+        return {}
