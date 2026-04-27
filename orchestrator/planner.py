@@ -6,6 +6,8 @@ from .llm import ollama_chat_json
 
 log = logging.getLogger(__name__)
 
+_TOOLS_SUFFIX = "\n\nUse tools to inspect relevant files before producing the plan JSON."
+
 PLAN_SYSTEM = """\
 You are a software architect. Analyze the task and identify the minimal set of files to change.
 Do NOT write any code. Be precise and concise.
@@ -50,14 +52,24 @@ def plan_task(task: dict, repo_map: str) -> dict:
     if repo_map:
         user_msg += f"\n\n{repo_map}"
 
+    if config.AGENT_TOOLS_ENABLED:
+        from .agent_loop import run_agent_loop
+        from .tools import build_tools_prompt, PLAN_TOOLS
+        system = PLAN_SYSTEM + "\n\n" + build_tools_prompt(PLAN_TOOLS) + _TOOLS_SUFFIX
+    else:
+        system = PLAN_SYSTEM
+
     messages = [
-        {"role": "system", "content": PLAN_SYSTEM},
+        {"role": "system", "content": system},
         {"role": "user", "content": user_msg},
     ]
     total_chars = sum(len(m["content"]) for m in messages)
-    log.info("  plan context: total≈%dtok", total_chars // 4)
+    log.info("  plan context: total≈%dtok | agent_tools=%s", total_chars // 4, config.AGENT_TOOLS_ENABLED)
 
-    result = ollama_chat_json(messages, temperature=0.1, tag="plan", model=model)
+    if config.AGENT_TOOLS_ENABLED:
+        result = run_agent_loop(messages, work_dir=config.WORK_DIR, model=model, tag="plan")
+    else:
+        result = ollama_chat_json(messages, temperature=0.1, tag="plan", model=model)
 
     return _parse_plan(result)
 

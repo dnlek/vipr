@@ -26,6 +26,13 @@ Listed in priority order by quality impact.
   planned files (keeps implement context small). Configurable separate model via
   `[models] plan` in `.orchestrator.toml` or `--plan-model`. Disable with `--no-plan`.
   Own module (`orchestrator/planner.py`) with 15 unit tests.
+- **Tool-use / agentic context fetching** — ReAct loop in `orchestrator/agent_loop.py`.
+  Each round the LLM either calls a tool or produces final output. Eight tools:
+  `get_code`, `get_function`, `get_lines`, `search_file`, `search_repo`,
+  `run_command` (gated by `allow_run_command`), `run_tests`, `run_linter`.
+  Tool subsets per phase: plan (read-only), implement (all), review (read-only).
+  Enable with `--agent-tools` or `[agent] tools_enabled = true`. Tune with
+  `--agent-max-rounds` / `[agent] max_rounds`. 32 unit tests in `tests/test_tools.py`.
 
 ---
 
@@ -48,23 +55,7 @@ extraction than `ast` alone (handles references, not just definitions).
 
 ---
 
-### 5. Tool-use / agentic context fetching (high effort, highest quality ceiling)
-
-**Problem:** `implement()` pre-builds context from the repo map + explicit files.
-The LLM cannot ask "show me the body of `Config.__init__`" — it only gets what
-was decided upfront.
-
-**Fix:** switch to a tool-use loop where the LLM has callable tools:
-
-- `read_file(path)` → full file content
-- `read_function(path, name)` → specific function body
-- `search_code(query)` → BM25 or embedding search over codebase
-- `run_command(cmd)` → arbitrary shell command (sandboxed)
-
-The LLM calls tools until it has enough context, then produces edits. This is how
-Devin, SWE-agent, and Claude Code work. Requires an Ollama model with reliable
-tool-use support (function-calling mode), or a prompt-based simulation using
-a ReAct loop.
+### 5. ✅ Tool-use / agentic context fetching — DONE
 
 ---
 

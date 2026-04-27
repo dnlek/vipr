@@ -102,6 +102,12 @@ PLAN_ENABLED: bool = True
 # Model used for planning; empty string means fall back to MODEL
 PLAN_MODEL: str = ""
 
+# Agentic tool-use loop (ReAct style) — opt-in
+AGENT_TOOLS_ENABLED: bool = False
+AGENT_MAX_ROUNDS: int = 8
+# Allow LLM to run arbitrary shell commands (gated separately for safety)
+AGENT_ALLOW_RUN_COMMAND: bool = False
+
 
 def load_config_file(search_dirs: list[Path]) -> dict:
     for d in search_dirs:

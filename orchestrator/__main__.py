@@ -203,17 +203,35 @@ def implement(task: dict) -> dict:
             f"{config.PROJECT_CONTEXT}\n\n{'─'*60}\n\n{user_msg}"
         )
 
+    if config.AGENT_TOOLS_ENABLED:
+        from .agent_loop import run_agent_loop
+        from .tools import build_tools_prompt, IMPLEMENT_TOOLS
+        impl_system = (
+            IMPL_SYSTEM
+            + "\n\nUse tools to fetch additional context before producing edits.\n\n"
+            + build_tools_prompt(IMPLEMENT_TOOLS)
+        )
+    else:
+        impl_system = IMPL_SYSTEM
+
     messages = [
-        {"role": "system", "content": IMPL_SYSTEM},
+        {"role": "system", "content": impl_system},
         {"role": "user", "content": user_msg},
     ]
     total_chars = sum(len(m["content"]) for m in messages)
     log.info(
-        "  context: repo_map=%dch | file_ctx=%dch | proj_ctx=%dch | total≈%dtok",
+        "  context: repo_map=%dch | file_ctx=%dch | proj_ctx=%dch | total≈%dtok | agent_tools=%s",
         len(repo_map), len(context_blocks), len(config.PROJECT_CONTEXT), total_chars // 4,
+        config.AGENT_TOOLS_ENABLED,
     )
 
-    result = ollama_chat_json(messages, tag="implement")
+    if config.AGENT_TOOLS_ENABLED:
+        branch = f"task/{task['id']}"
+        result = run_agent_loop(
+            messages, work_dir=config.WORK_DIR, branch=branch, task_id=task["id"], tag="implement"
+        )
+    else:
+        result = ollama_chat_json(messages, tag="implement")
     if not result:
         log.info("Implementation returned no result — skipping cycle")
         return {"new_files": [], "edits": [], "summary": "parse error", "notes": ""}
@@ -641,6 +659,9 @@ PR approved when mean per-reviewer score <= --threshold (default 3.0).
     parser.add_argument("--no-tools", action="store_true", help="Skip cycle tool execution")
     parser.add_argument("--no-plan", action="store_true", help="Skip planning pass before implementation")
     parser.add_argument("--plan-model", default=None, help="Ollama model for planning (default: same as --model)")
+    parser.add_argument("--agent-tools", action="store_true", help="Enable ReAct tool-use loop for all phases")
+    parser.add_argument("--agent-max-rounds", type=int, default=None, help=f"Max tool-use rounds per phase (default {config.AGENT_MAX_ROUNDS})")
+    parser.add_argument("--allow-run-command", action="store_true", help="Allow LLM to run arbitrary shell commands via run_command tool")
     parser.add_argument(
         "--no-index",
         action="store_true",
@@ -707,6 +728,13 @@ def main() -> None:
         config.CYCLE_TOOLS = cfg.get("cycle", {}).get("tools", [])
     config.PLAN_ENABLED = not args.no_plan
     config.PLAN_MODEL = args.plan_model or cfg.get("models", {}).get("plan", "")
+    agent_cfg = cfg.get("agent", {})
+    config.AGENT_TOOLS_ENABLED = args.agent_tools or agent_cfg.get("tools_enabled", False)
+    if args.agent_max_rounds is not None:
+        config.AGENT_MAX_ROUNDS = args.agent_max_rounds
+    elif "max_rounds" in agent_cfg:
+        config.AGENT_MAX_ROUNDS = int(agent_cfg["max_rounds"])
+    config.AGENT_ALLOW_RUN_COMMAND = args.allow_run_command or agent_cfg.get("allow_run_command", False)
 
     using_github = args.tasks is None
 

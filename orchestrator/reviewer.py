@@ -101,33 +101,55 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) 
         ctx_parts.append(f"screenshots [{len(screenshot_links)}]")
     log.info("  [%s] Context: %s", perspective["name"], ", ".join(ctx_parts))
 
-    raw = ollama_chat(messages, temperature=0.3, max_tokens=2048)
-    _log_thinking(raw, tag=perspective["name"])
-    result = extract_json(raw or "")
-
-    if result is None and raw and raw.strip():
-        snippet = re.sub(r"", "", raw).strip()[:300].replace("\n", " ")
-        log.warning(
-            "Review [%s] did not parse as JSON — retrying\n  snippet: %r",
-            perspective["name"], snippet,
+    if config.AGENT_TOOLS_ENABLED:
+        from .agent_loop import run_agent_loop
+        from .tools import build_tools_prompt, REVIEW_TOOLS
+        review_system = (
+            system
+            + "\n\nUse tools to look up specific code before writing your review.\n\n"
+            + build_tools_prompt(REVIEW_TOOLS)
         )
-        retry_messages = [
-            *messages,
-            {"role": "assistant", "content": raw},
-            {"role": "user", "content": "Reply with ONLY the JSON object. Start with { end with }."},
+        agent_messages = [
+            {"role": "system", "content": review_system},
+            messages[1],
         ]
-        raw2 = ollama_chat(retry_messages, temperature=0.0, max_tokens=2048)
-        _log_thinking(raw2, tag=perspective["name"])
-        result = extract_json(raw2 or "")
-
+        result = run_agent_loop(
+            agent_messages,
+            work_dir=config.WORK_DIR,
+            branch=cfg.get("branch", ""),
+            task_id=task["id"],
+            tag=perspective["name"],
+        )
         if result is None:
-            best_raw = raw2 if (raw2 and raw2.strip()) else raw
-            snippet2 = re.sub(r"", "", best_raw).strip()[:300].replace("\n", " ")
+            result = _parse_plain_review("", perspective)
+    else:
+        raw = ollama_chat(messages, temperature=0.3, max_tokens=2048)
+        _log_thinking(raw, tag=perspective["name"])
+        result = extract_json(raw or "")
+
+        if result is None and raw and raw.strip():
+            snippet = re.sub(r"", "", raw).strip()[:300].replace("\n", " ")
             log.warning(
-                "Review [%s] parse failed after retry — extracting from plain text\n  snippet: %r",
-                perspective["name"], snippet2,
+                "Review [%s] did not parse as JSON — retrying\n  snippet: %r",
+                perspective["name"], snippet,
             )
-            result = _parse_plain_review(best_raw, perspective)
+            retry_messages = [
+                *messages,
+                {"role": "assistant", "content": raw},
+                {"role": "user", "content": "Reply with ONLY the JSON object. Start with { end with }."},
+            ]
+            raw2 = ollama_chat(retry_messages, temperature=0.0, max_tokens=2048)
+            _log_thinking(raw2, tag=perspective["name"])
+            result = extract_json(raw2 or "")
+
+            if result is None:
+                best_raw = raw2 if (raw2 and raw2.strip()) else raw
+                snippet2 = re.sub(r"", "", best_raw).strip()[:300].replace("\n", " ")
+                log.warning(
+                    "Review [%s] parse failed after retry — extracting from plain text\n  snippet: %r",
+                    perspective["name"], snippet2,
+                )
+                result = _parse_plain_review(best_raw, perspective)
 
     if not result:
         log.warning("Review [%s] — empty response, recording as no findings", perspective["name"])

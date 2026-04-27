@@ -20,6 +20,15 @@ from .editor import apply_edits, retry_edits_with_llm
 from .executor import _run, run_tools
 from .repo_map import build_repo_map
 from .planner import plan_task, PLAN_SYSTEM
+from .tools import (
+    TOOL_REGISTRY,
+    PLAN_TOOLS,
+    IMPLEMENT_TOOLS,
+    REVIEW_TOOLS,
+    execute_tool,
+    build_tools_prompt,
+)
+from .agent_loop import run_agent_loop
 from .github import (
     format_cycle_summary_comment,
     format_review_comment,
@@ -102,6 +111,15 @@ __all__ = [
     # planner
     "plan_task",
     "PLAN_SYSTEM",
+    # tools
+    "TOOL_REGISTRY",
+    "PLAN_TOOLS",
+    "IMPLEMENT_TOOLS",
+    "REVIEW_TOOLS",
+    "execute_tool",
+    "build_tools_prompt",
+    # agent_loop
+    "run_agent_loop",
     # github
     "format_cycle_summary_comment",
     "format_review_comment",
