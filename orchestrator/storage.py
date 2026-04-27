@@ -22,7 +22,10 @@ def save_cycle(
             {
                 "summary": impl.get("summary"),
                 "notes": impl.get("notes"),
-                "files_written": [f["path"] for f in impl.get("files", [])],
+                "files_written": (
+                    [f["path"] for f in impl.get("new_files", [])] +
+                    [e["path"] for e in impl.get("edits", [])]
+                ),
             },
             indent=2,
         )

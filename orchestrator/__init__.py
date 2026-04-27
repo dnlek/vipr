@@ -16,7 +16,9 @@ from .config import (
     REVIEW_SYSTEM,
     load_config_file,
 )
+from .editor import apply_edits, retry_edits_with_llm
 from .executor import _run, run_tools
+from .repo_map import build_repo_map
 from .github import (
     format_cycle_summary_comment,
     format_review_comment,
@@ -88,9 +90,14 @@ __all__ = [
     "PERSPECTIVES",
     "REVIEW_SYSTEM",
     "load_config_file",
+    # editor
+    "apply_edits",
+    "retry_edits_with_llm",
     # executor
     "_run",
     "run_tools",
+    # repo_map
+    "build_repo_map",
     # github
     "format_cycle_summary_comment",
     "format_review_comment",

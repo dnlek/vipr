@@ -8,15 +8,18 @@ from pathlib import Path
 
 from . import config
 from .config import DEFAULT_MAX_CYCLES, DEFAULT_MODEL, DEFAULT_THRESHOLD, load_config_file
+from .editor import apply_edits, retry_edits_with_llm
 from .executor import (
     _run,
     commit_all,
     create_task_branch,
     ensure_git_repo,
+    filter_gitignored,
     get_diff,
     merge_files,
     write_files,
 )
+from .repo_map import build_repo_map
 from .github import (
     detect_github_owner_repo,
     fetch_github_issues,
@@ -35,10 +38,21 @@ log = logging.getLogger(__name__)
 IMPL_SYSTEM = """\
 You are an expert software engineer. Implement the task completely and correctly.
 Be concise: no explanations, no comments in code unless essential, no filler text.
+
+Output rules:
+- Files that do NOT yet exist → "new_files" with full content.
+- Files that already exist (visible in the repo map) → "edits" with search/replace blocks.
+  * "search" MUST be an EXACT verbatim substring copied from the current file content.
+  * Include enough surrounding lines so the block is unique in the file.
+  * "replace" is the complete replacement for that block.
+
 Return ONLY a valid JSON object — no prose, no markdown outside the JSON:
 {
-  "files": [
+  "new_files": [
     {"path": "relative/path/from/project/root.ext", "content": "<full file content>"}
+  ],
+  "edits": [
+    {"path": "relative/path/existing.py", "search": "<exact verbatim text>", "replace": "<replacement>"}
   ],
   "summary": "one-line description of what was implemented",
   "notes": "one sentence: key decisions or trade-offs only"
@@ -47,10 +61,21 @@ Return ONLY a valid JSON object — no prose, no markdown outside the JSON:
 FIX_SYSTEM = """\
 You are an expert software engineer addressing code review feedback.
 Be concise: change only what the feedback requires, no extra refactoring.
+
+Output rules:
+- New files → "new_files" with full content.
+- Changes to existing files → "edits" with search/replace blocks.
+  * "search" MUST be an EXACT verbatim substring of the current file content shown below.
+  * Include enough surrounding lines so the block is unique in the file.
+  * "replace" is the complete replacement for that block.
+
 Return ONLY a valid JSON object:
 {
-  "files": [
-    {"path": "relative/path", "content": "<complete updated file content>"}
+  "new_files": [
+    {"path": "relative/path", "content": "<complete new file content>"}
+  ],
+  "edits": [
+    {"path": "relative/path/existing.py", "search": "<exact verbatim text>", "replace": "<replacement>"}
   ],
   "summary": "one-line description of what changed",
   "addressed": ["one-sentence description per fix"],
@@ -123,9 +148,13 @@ def implement(task: dict) -> dict:
         if p.exists():
             context_blocks += f"\n\n--- {fp} (existing) ---\n{p.read_text()}"
 
+    repo_map = build_repo_map(config.WORK_DIR)
+
     user_msg = f"Task: {task['title']}\n\n{task['description']}"
+    if repo_map:
+        user_msg += f"\n\n{repo_map}"
     if context_blocks:
-        user_msg += f"\n\nExisting files for context:{context_blocks}"
+        user_msg += f"\n\nExplicit file context:{context_blocks}"
     if config.PROJECT_CONTEXT:
         user_msg = (
             f"PROJECT ARCHITECTURE AND CONSTRAINTS (read carefully and follow strictly):\n"
@@ -138,9 +167,19 @@ def implement(task: dict) -> dict:
             {"role": "user", "content": user_msg},
         ]
     )
-    if not result or "files" not in result:
-        log.info("Implementation returned no files — skipping cycle")
-        return {"files": [], "summary": "parse error", "notes": ""}
+    if not result:
+        log.info("Implementation returned no result — skipping cycle")
+        return {"new_files": [], "edits": [], "summary": "parse error", "notes": ""}
+
+    # Backward compat: old format used a "files" key
+    if "files" in result and "new_files" not in result and "edits" not in result:
+        log.info("LLM returned old 'files' format — treating as new_files")
+        result["new_files"] = result.pop("files")
+
+    if "new_files" not in result and "edits" not in result:
+        log.info("Implementation returned no files or edits — skipping cycle")
+        return {"new_files": [], "edits": [], "summary": "parse error", "notes": ""}
+
     return result
 
 
@@ -151,7 +190,9 @@ def apply_fixes(
     pr_context: str | None = None,
 ) -> dict:
     log.info("Applying fixes from review feedback")
+    # Full file content is kept here so the LLM can write accurate verbatim search strings.
     files_text = "\n\n".join(f"--- {f['path']} ---\n{f['content']}" for f in current_files)
+    repo_map = build_repo_map(config.WORK_DIR)
 
     if pr_context:
         review_text = f"PR review comments (from GitHub):\n\n{pr_context}"
@@ -179,22 +220,33 @@ def apply_fixes(
         if config.PROJECT_CONTEXT
         else ""
     )
+    repo_map_block = f"{repo_map}\n\n" if repo_map else ""
     result = ollama_chat_json(
         [
             {"role": "system", "content": FIX_SYSTEM},
             {"role": "user", "content": (
                 f"{arch_prefix}"
+                f"{repo_map_block}"
                 f"Task: {task['title']}\n\n"
-                f"Current implementation:\n{files_text}\n\n"
-                f"Review feedback to address:\n{review_text}\n\n"
-                "Return the complete updated files."
+                f"Current file content (use verbatim text for search strings):\n{files_text}\n\n"
+                f"Review feedback to address:\n{review_text}"
             )},
         ],
         temperature=0.15,
     )
-    if not result or "files" not in result:
-        log.warning("Fix response did not parse — returning unchanged files")
-        return {"files": current_files, "summary": "parse error"}
+    if not result:
+        log.warning("Fix response did not parse — skipping")
+        return {"new_files": [], "edits": [], "summary": "parse error"}
+
+    # Backward compat
+    if "files" in result and "new_files" not in result and "edits" not in result:
+        log.info("LLM returned old 'files' format in fix — treating as new_files")
+        result["new_files"] = result.pop("files")
+
+    if "new_files" not in result and "edits" not in result:
+        log.warning("Fix response contained no new_files or edits — skipping")
+        return {"new_files": [], "edits": [], "summary": "parse error"}
+
     return result
 
 
@@ -242,13 +294,29 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
             pr_context = gh_fetch_pr_comments(pr_number) if use_gh and pr_number else None
             result = apply_fixes(task, current_files, cycles[-1]["reviews"], pr_context=pr_context)
 
-        new_files = result.get("files", [])
-        if not new_files:
-            log.warning("No files produced in cycle %d — skipping (will retry implement)", cycle)
+        raw_new_files = filter_gitignored(result.get("new_files", []))
+        raw_edits = result.get("edits", [])
+
+        if not raw_new_files and not raw_edits:
+            log.warning("No files or edits produced in cycle %d — skipping", cycle)
             continue
 
-        current_files = merge_files(current_files, new_files)
-        write_files(new_files)
+        write_files(raw_new_files)
+
+        failed_edits = apply_edits(raw_edits, config.WORK_DIR)
+        if failed_edits:
+            corrected = retry_edits_with_llm(failed_edits, config.WORK_DIR)
+            still_failed = apply_edits(corrected, config.WORK_DIR)
+            if still_failed:
+                log.warning("Could not apply %d edit(s) after LLM retry", len(still_failed))
+
+        # Refresh current_files so apply_fixes in the next cycle sees up-to-date content
+        edit_refreshes = [
+            {"path": ep, "content": (config.WORK_DIR / ep).read_text(encoding="utf-8")}
+            for ep in {e["path"] for e in raw_edits}
+            if (config.WORK_DIR / ep).exists()
+        ]
+        current_files = merge_files(current_files, raw_new_files + edit_refreshes)
 
         sha = commit_all(f"[{task['id']}] cycle {cycle}: {result.get('summary', 'update')}")
         if sha is None and cycle > 1:

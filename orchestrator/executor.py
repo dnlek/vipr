@@ -155,6 +155,17 @@ def get_diff(base: str) -> str:
     return result.stdout or "(empty diff)"
 
 
+def filter_gitignored(files: list[dict]) -> list[dict]:
+    kept = []
+    for f in files:
+        r = _run(config.GIT_CMD, ["check-ignore", "-q", f["path"]], cwd=config.WORK_DIR, check=False)
+        if r.returncode == 0:
+            log.warning("Skipping git-ignored path from LLM output: %s", f["path"])
+        else:
+            kept.append(f)
+    return kept
+
+
 def write_files(files: list[dict]) -> None:
     for f in files:
         path = config.WORK_DIR / f["path"]
