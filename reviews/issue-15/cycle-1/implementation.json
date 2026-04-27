@@ -1,0 +1,7 @@
+{
+  "summary": "Fixed ctrl+c handling in _run by catching InterruptedError and forwarding SIGINT to the child process group.",
+  "notes": "Added os.killpg to send SIGINT to the process group, ensuring interactive shells and blocking subprocesses are properly terminated on Ctrl+C.",
+  "files_written": [
+    "orchestrator.py"
+  ]
+}

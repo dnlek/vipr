@@ -1,0 +1,23 @@
+{
+  "cycle": 1,
+  "timestamp": "2026-04-27T00:01:31.074760+00:00",
+  "total_score": 0,
+  "avg_score": 0.0,
+  "max_possible": 50,
+  "reviewer_count": 5,
+  "approvals": "5/5",
+  "scores": {
+    "security": 0,
+    "architecture": 0,
+    "code_quality": 0,
+    "qa": 0,
+    "design": 0
+  },
+  "verdicts": {
+    "security": "approve",
+    "architecture": "approve",
+    "code_quality": "approve",
+    "qa": "approve",
+    "design": "approve"
+  }
+}
