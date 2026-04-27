@@ -442,7 +442,6 @@ def run_all_reviews(diff: str, task: dict, cycle: int, cfg: dict) -> list[dict]:
         future_to_idx = {
             executor.submit(run_review, diff, task, p, cycle, branch): (i, p)
             for i, p in enumerate(perspectives)
-            executor.submit(run_review, diff, task, p, cycle, cfg): (i, p) for i, p in enumerate(perspectives)
         }
         for future in as_completed(future_to_idx):
             i, p = future_to_idx[future]
