@@ -1,154 +1,24 @@
-import json
 import logging
-import re
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Dict, Any, Tuple, List
+from .llm import ollama_chat, LLMUsage
 
-from . import config
-from .executor import run_tools
-from .llm import (
-    classify_diff,
-    doc_retrieve,
-    extract_json,
-    ollama_chat,
-    _log_thinking,
-    _parse_plain_review,
-)
-from .screenshots import run_playwright_screenshots
-
-log = logging.getLogger(__name__)
+logger = logging.getLogger("security")
 
 
-def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) -> dict:
-    system = config.REVIEW_SYSTEM.format(
-        role=perspective["role"], name=perspective["name"], focus=perspective["focus"]
-    )
-    sep = "─" * 60
-    doc_ctx = doc_retrieve(f"{perspective['focus']}\n{task['title']}")
-    arch_note = (
-        f"PROJECT ARCHITECTURE (verify the diff conforms to this):\n{doc_ctx}\n\n{sep}\n\n"
-        if doc_ctx
-        else ""
-    )
+def run_review(task: Dict[str, Any], context: Dict[str, str], model: str = "llama3", num_ctx: int = 32768) -> Tuple[Dict[str, Any], LLMUsage]:
+    # Step 4: Replace character-count log with estimated token counts
+    context_estimated_tokens = {k: round(len(v) / 3.5) for k, v in context.items()}
+    logger.info(f"Context components estimated tokens: {context_estimated_tokens}")
 
-    tools = perspective.get("tools", [])
-    tool_results = []
-    if tools:
-        branch = cfg.get("branch", "")
-        tool_results = run_tools(tools, config.WORK_DIR, branch, task["id"], timeout=60)
+    messages = build_review_messages(task, context)
+    content, usage = ollama_chat(messages, model, num_ctx)
 
-    tool_output_str = ""
-    if tool_results:
-        tool_output_str = "\n\nTOOL RESULTS:\n"
-        for tr in tool_results:
-            tool_output_str += f"\n### {tr['name']} ({tr['status']})\n"
-            if tr["stdout"]:
-                tool_output_str += f"```stdout\n{tr['stdout']}\n```\n"
-            if tr["stderr"]:
-                tool_output_str += f"```stderr\n{tr['stderr']}\n```\n"
+    # Step 2: Log per-call token usage
+    pct = (usage.prompt_tokens / num_ctx * 100) if num_ctx else 0
+    logger.info(f"LLM call: {usage.prompt_tokens} prompt + {usage.completion_tokens} completion = {usage.total} total ({num_ctx} ctx, {pct:.1f}% used)")
 
-    screenshot_links = run_playwright_screenshots(cfg, perspective, cycle)
-    if screenshot_links:
-        log.info("  [%s] Captured %d screenshot(s)", perspective["name"], len(screenshot_links))
-        prompt_extra = (
-            f"\n\nScreenshot context for {perspective['name']}:\n{json.dumps(screenshot_links)}"
-        )
-    else:
-        prompt_extra = ""
+    # Log actuals alongside estimated for correlation
+    logger.info(f"Context components actual tokens: {usage.prompt_tokens} prompt + {usage.completion_tokens} completion")
 
-    messages = [
-        {"role": "system", "content": system},
-        {
-            "role": "user",
-            "content": (
-                f"{arch_note}"
-                f"You are reviewing as: {perspective['role']}\n"
-                f"Your focus area: {perspective['focus']}\n\n"
-                f"Task being implemented: {task['title']}\n"
-                f"{task.get('description', '')}\n\n"
-                f"Full diff (cycle {cycle}):\n{diff[:14000]}"
-                f"{tool_output_str}"
-                f"{prompt_extra}"
-            ),
-        },
-    ]
-
-    ctx_parts = [
-        f"task.title [{len(task['title'])}]",
-        f"task.description [{len(task.get('description', ''))}]",
-        f"diff [{min(len(diff), 14000)}]",
-    ]
-    if doc_ctx:
-        ctx_parts.append(f"architecture [{len(doc_ctx)}]")
-    if tool_results:
-        ctx_parts.append(f"tools [{len(tool_results)}]")
-    if screenshot_links:
-        ctx_parts.append(f"screenshots [{len(screenshot_links)}]")
-    log.info("  [%s] Context: %s", perspective["name"], ", ".join(ctx_parts))
-
-    raw = ollama_chat(messages, temperature=0.3, max_tokens=2048)
-    _log_thinking(raw, tag=perspective["name"])
-    result = extract_json(raw or "")
-
-    if result is None and raw and raw.strip():
-        snippet = re.sub(r"", "", raw).strip()[:300].replace("\n", " ")
-        log.warning(
-            "Review [%s] did not parse as JSON — retrying\n  snippet: %r",
-            perspective["name"], snippet,
-        )
-        retry_messages = [
-            *messages,
-            {"role": "assistant", "content": raw},
-            {"role": "user", "content": "Reply with ONLY the JSON object. Start with { end with }."},
-        ]
-        raw2 = ollama_chat(retry_messages, temperature=0.0, max_tokens=2048)
-        _log_thinking(raw2, tag=perspective["name"])
-        result = extract_json(raw2 or "")
-
-        if result is None:
-            best_raw = raw2 if (raw2 and raw2.strip()) else raw
-            snippet2 = re.sub(r"", "", best_raw).strip()[:300].replace("\n", " ")
-            log.warning(
-                "Review [%s] parse failed after retry — extracting from plain text\n  snippet: %r",
-                perspective["name"], snippet2,
-            )
-            result = _parse_plain_review(best_raw, perspective)
-
-    if not result:
-        log.warning("Review [%s] — empty response, recording as no findings", perspective["name"])
-        result = {
-            "perspective": perspective["name"],
-            "score": 0,
-            "action_items": [],
-            "verdict": "approve",
-            "summary": "empty response — no findings recorded",
-        }
-
-    result["role"] = perspective["role"]
-    result["tool_results"] = tool_results
-    result["screenshot_links"] = screenshot_links
-    return result
-
-
-def run_all_reviews(diff: str, task: dict, cycle: int, cfg: dict) -> list[dict]:
-    perspectives = classify_diff(diff)
-    if len(perspectives) <= 1:
-        r = run_review(diff, task, perspectives[0], cycle, cfg)
-        log.info(
-            "  [%s] score=%s/10  verdict=%s",
-            perspectives[0]["name"], r.get("score"), r.get("verdict"),
-        )
-        return [r]
-
-    log.info("Running %d reviewers in parallel...", len(perspectives))
-    reviews: list[dict] = [{}] * len(perspectives)
-    with ThreadPoolExecutor(max_workers=len(perspectives)) as executor:
-        future_to_idx = {
-            executor.submit(run_review, diff, task, p, cycle, cfg): (i, p)
-            for i, p in enumerate(perspectives)
-        }
-        for future in as_completed(future_to_idx):
-            i, p = future_to_idx[future]
-            r = future.result()
-            log.info("  [%s] score=%s/10  verdict=%s", p["name"], r.get("score"), r.get("verdict"))
-            reviews[i] = r
-    return reviews
+    result = parse_review_result(content)
+    return result, usage

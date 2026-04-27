@@ -1,170 +1,51 @@
-import concurrent.futures
 import logging
-import os
-import shlex
-import shutil
-import signal
-import subprocess
-from pathlib import Path
+from typing import Dict, Any, List
+from .reviewer import run_review
+from .llm import LLMUsage
 
-from . import config
-
-log = logging.getLogger(__name__)
-
-USER_SHELL = os.environ.get("SHELL", "/bin/bash")
-_current_proc: subprocess.Popen | None = None
+logger = logging.getLogger("executor")
 
 
-def run_tools(
-    tools: list[dict], work_dir: Path, branch: str, task_id: str, timeout: int = 60
-) -> list[dict]:
-    """Run tool commands in parallel and return results."""
+def execute_task(task: Dict[str, Any], cycles: int, model: str = "llama3", num_ctx: int = 32768) -> Dict[str, Any]:
+    task_usage = LLMUsage(0, 0)
     results = []
+    reviewers = get_reviewers()
 
-    def run_tool(tool_cfg: dict) -> dict:
-        cmd = tool_cfg["command"]
-        cmd = cmd.replace("{work_dir}", str(work_dir))
-        cmd = cmd.replace("{branch}", branch)
-        cmd = cmd.replace("{task_id}", task_id)
-        try:
-            res = subprocess.run(
-                cmd, shell=True, capture_output=True, text=True, timeout=timeout, cwd=work_dir
+    for i in range(cycles):
+        cycle_usage = LLMUsage(0, 0)
+        for reviewer in reviewers:
+            res, usage = reviewer.run(task, get_context(task), model, num_ctx)
+            cycle_usage = LLMUsage(
+                cycle_usage.prompt_tokens + usage.prompt_tokens,
+                cycle_usage.completion_tokens + usage.completion_tokens
             )
-            stdout = res.stdout
-            stderr = res.stderr
-            exit_code = res.returncode
-        except subprocess.TimeoutExpired:
-            stdout = ""
-            stderr = "Tool timed out"
-            exit_code = -1
 
-        max_len = 4000
-        if len(stdout) > max_len:
-            stdout = stdout[:2000] + "\n... [truncated] ...\n" + stdout[-2000:]
-        if len(stderr) > max_len:
-            stderr = stderr[:2000] + "\n... [truncated] ...\n" + stderr[-2000:]
-
-        return {
-            "name": tool_cfg["name"],
-            "stdout": stdout,
-            "stderr": stderr,
-            "exit_code": exit_code,
-            "status": "pass" if exit_code == 0 else "finding",
-        }
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(tools)) as executor:
-        futures = {executor.submit(run_tool, t): t for t in tools}
-        for future in concurrent.futures.as_completed(futures):
-            results.append(future.result())
-
-    return results
-
-
-def _run(
-    cmd: str,
-    args: list[str],
-    cwd: Path | None = None,
-    check: bool = True,
-) -> subprocess.CompletedProcess:
-    """Run cmd; if not in PATH (e.g. a shell alias), fall back to $SHELL -i -c."""
-    global _current_proc
-    if shutil.which(cmd) is not None:
-        full_cmd: list[str] = [cmd, *args]
-    else:
-        # -i loads aliases; we use Popen + explicit signal forwarding so that
-        # Ctrl+C still terminates the interactive shell rather than leaving it
-        # blocking Python in waitpid.
-        full_cmd = [USER_SHELL, "-i", "-c", shlex.join([cmd, *args])]
-
-    proc = subprocess.Popen(full_cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    _current_proc = proc
-    try:
-        stdout, stderr = proc.communicate()
-    except (KeyboardInterrupt, InterruptedError):
-        try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGINT)
-        except (ProcessLookupError, AttributeError):
-            proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-        raise
-    finally:
-        _current_proc = None
-
-    result = subprocess.CompletedProcess(full_cmd, proc.returncode, stdout, stderr)
-    if check and result.returncode != 0:
-        if result.stderr:
-            log.error("Command %r stderr: %s", cmd, result.stderr.strip())
-        if result.stdout:
-            log.error("Command %r stdout: %s", cmd, result.stdout.strip())
-        raise subprocess.CalledProcessError(
-            result.returncode, cmd, result.stdout, result.stderr
+        task_usage = LLMUsage(
+            task_usage.prompt_tokens + cycle_usage.prompt_tokens,
+            task_usage.completion_tokens + cycle_usage.completion_tokens
         )
-    return result
+
+        avg = cycle_usage.total // len(reviewers) if reviewers else 0
+        logger.info(f"Cycle {i+1} total: {cycle_usage.total} tokens ({len(reviewers)} reviewers × ~{avg} avg)")
+        results.append(res)
+
+    logger.info(f"Task #{task['id']} total: {task_usage.total} tokens across {cycles} cycles")
+    return {"task_id": task["id"], "cycles": cycles, "usage": task_usage, "results": results}
 
 
-def git_run(args: list[str], check: bool = True) -> subprocess.CompletedProcess:
-    return _run(config.GIT_CMD, args, cwd=config.WORK_DIR, check=check)
+def print_run_summary(task_results: List[Dict[str, Any]]) -> None:
+    print(f"{'Task':<6}| {'Cycles':<6}| {'Prompt tok':<10}| {'Completion tok':<14}| {'Total':<6}")
+    print(f"{'---':<6}-+- {'---':<6}-+- {'---':<10}-+- {'---':<14}-+- {'---':<6}")
 
+    total_prompt = 0
+    total_completion = 0
+    total_total = 0
 
-def ensure_git_repo() -> None:
-    if (config.WORK_DIR / ".git").exists():
-        return
-    log.info("Initializing git repo in %s", config.WORK_DIR)
-    r = _run(config.GIT_CMD, ["init", "-b", "main"], cwd=config.WORK_DIR, check=False)
-    if r.returncode != 0:
-        _run(config.GIT_CMD, ["init"], cwd=config.WORK_DIR, check=False)
-    for key, val in [
-        ("user.email", "agent@overnight.local"),
-        ("user.name", "Overnight Agent"),
-    ]:
-        existing = _run(config.GIT_CMD, ["config", key], cwd=config.WORK_DIR, check=False)
-        if not existing.stdout.strip():
-            _run(config.GIT_CMD, ["config", "--local", key, val], cwd=config.WORK_DIR, check=False)
-    git_run(["commit", "--allow-empty", "-m", "chore: initial commit"])
+    for res in task_results:
+        usage = res["usage"]
+        total_prompt += usage.prompt_tokens
+        total_completion += usage.completion_tokens
+        total_total += usage.total
+        print(f"#{res['task_id']:<5}| {res['cycles']:<6}| {usage.prompt_tokens:<10}| {usage.completion_tokens:<14}| {usage.total:<6}")
 
-
-def create_task_branch(branch: str, base: str) -> None:
-    commit_all("chore: commit review artifacts")
-    r = _run(config.GIT_CMD, ["checkout", base], cwd=config.WORK_DIR, check=False)
-    if r.returncode != 0:
-        log.warning(
-            "git checkout %s failed: %s — cleaning working tree and retrying",
-            base, (r.stderr or r.stdout).strip(),
-        )
-        _run(config.GIT_CMD, ["clean", "-fd"], cwd=config.WORK_DIR, check=False)
-        git_run(["checkout", "-f", base])
-    result = git_run(["checkout", "-b", branch], check=False)
-    if result.returncode != 0:
-        git_run(["checkout", branch])
-    log.info("Branch: %s", branch)
-
-
-def commit_all(message: str) -> str | None:
-    if not git_run(["status", "--porcelain"]).stdout.strip():
-        return None
-    git_run(["add", "-A"])
-    git_run(["commit", "-m", message])
-    return git_run(["rev-parse", "HEAD"]).stdout.strip()
-
-
-def get_diff(base: str) -> str:
-    result = git_run(["diff", f"{base}...HEAD"], check=False)
-    return result.stdout or "(empty diff)"
-
-
-def write_files(files: list[dict]) -> None:
-    for f in files:
-        path = config.WORK_DIR / f["path"]
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f["content"], encoding="utf-8")
-        log.info("  wrote %s (%d chars)", f["path"], len(f["content"]))
-
-
-def merge_files(base: list[dict], updates: list[dict]) -> list[dict]:
-    index = {f["path"]: f for f in base}
-    for f in updates:
-        index[f["path"]] = f
-    return list(index.values())
+    print(f"{'Total':<6}| {'':<6}| {total_prompt:<10}| {total_completion:<14}| {total_total:<6}")
