@@ -183,12 +183,17 @@ def implement(task: dict) -> dict:
             f"{config.PROJECT_CONTEXT}\n\n{'─'*60}\n\n{user_msg}"
         )
 
-    result = ollama_chat_json(
-        [
-            {"role": "system", "content": IMPL_SYSTEM},
-            {"role": "user", "content": user_msg},
-        ]
+    messages = [
+        {"role": "system", "content": IMPL_SYSTEM},
+        {"role": "user", "content": user_msg},
+    ]
+    total_chars = sum(len(m["content"]) for m in messages)
+    log.info(
+        "  context: repo_map=%dch | file_ctx=%dch | proj_ctx=%dch | total≈%dtok",
+        len(repo_map), len(context_blocks), len(config.PROJECT_CONTEXT), total_chars // 4,
     )
+
+    result = ollama_chat_json(messages, tag="implement")
     if not result:
         log.info("Implementation returned no result — skipping cycle")
         return {"new_files": [], "edits": [], "summary": "parse error", "notes": ""}
@@ -202,6 +207,10 @@ def implement(task: dict) -> dict:
         log.info("Implementation returned no files or edits — skipping cycle")
         return {"new_files": [], "edits": [], "summary": "parse error", "notes": ""}
 
+    log.info(
+        "  implement result: %d new file(s), %d edit(s) — %s",
+        len(result.get("new_files", [])), len(result.get("edits", [])), result.get("summary", ""),
+    )
     return result
 
 
@@ -218,11 +227,14 @@ def apply_fixes(
 
     if pr_context:
         review_text = f"PR review comments (from GitHub):\n\n{pr_context}"
+        log.info("  fix context source: GitHub PR comments (%dch)", len(pr_context))
     else:
         review_text = ""
+        n_requesting = 0
         for r in reviews:
             if r.get("verdict") == "approve":
                 continue
+            n_requesting += 1
             review_text += (
                 f"\n## {r.get('role', r.get('perspective'))} (score {r.get('score')}/10)\n"
             )
@@ -235,6 +247,7 @@ def apply_fixes(
                     review_text += f"  Issue: {item}\n"
         if not review_text.strip():
             review_text = "(all reviewers approved — no changes needed)"
+        log.info("  fix context source: %d reviewer(s) requesting changes", n_requesting)
 
     sep = "─" * 60
     arch_prefix = (
@@ -243,19 +256,23 @@ def apply_fixes(
         else ""
     )
     repo_map_block = f"{repo_map}\n\n" if repo_map else ""
-    result = ollama_chat_json(
-        [
-            {"role": "system", "content": FIX_SYSTEM},
-            {"role": "user", "content": (
-                f"{arch_prefix}"
-                f"{repo_map_block}"
-                f"Task: {task['title']}\n\n"
-                f"Current file content (use verbatim text for search strings):\n{files_text}\n\n"
-                f"Review feedback to address:\n{review_text}"
-            )},
-        ],
-        temperature=0.15,
+    messages = [
+        {"role": "system", "content": FIX_SYSTEM},
+        {"role": "user", "content": (
+            f"{arch_prefix}"
+            f"{repo_map_block}"
+            f"Task: {task['title']}\n\n"
+            f"Current file content (use verbatim text for search strings):\n{files_text}\n\n"
+            f"Review feedback to address:\n{review_text}"
+        )},
+    ]
+    total_chars = sum(len(m["content"]) for m in messages)
+    log.info(
+        "  context: repo_map=%dch | files=%dch | review=%dch | total≈%dtok",
+        len(repo_map), len(files_text), len(review_text), total_chars // 4,
     )
+
+    result = ollama_chat_json(messages, temperature=0.15, tag="fix")
     if not result:
         log.warning("Fix response did not parse — skipping")
         return {"new_files": [], "edits": [], "summary": "parse error"}
@@ -269,6 +286,10 @@ def apply_fixes(
         log.warning("Fix response contained no new_files or edits — skipping")
         return {"new_files": [], "edits": [], "summary": "parse error"}
 
+    log.info(
+        "  fix result: %d new file(s), %d edit(s) — %s",
+        len(result.get("new_files", [])), len(result.get("edits", [])), result.get("summary", ""),
+    )
     return result
 
 
@@ -299,23 +320,31 @@ def apply_tool_fixes(task: dict, failures: list[dict]) -> dict:
             failures_text += f"```stderr\n{f['stderr']}\n```\n"
 
     repo_map_block = f"{repo_map}\n\n" if repo_map else ""
-    result = ollama_chat_json(
-        [
-            {"role": "system", "content": TOOL_FIX_SYSTEM},
-            {"role": "user", "content": (
-                f"{repo_map_block}"
-                f"Task: {task['title']}\n\n"
-                f"Tool failures to fix (ground truth):\n{failures_text}"
-                f"{file_contexts}"
-            )},
-        ],
-        temperature=0.1,
+    messages = [
+        {"role": "system", "content": TOOL_FIX_SYSTEM},
+        {"role": "user", "content": (
+            f"{repo_map_block}"
+            f"Task: {task['title']}\n\n"
+            f"Tool failures to fix (ground truth):\n{failures_text}"
+            f"{file_contexts}"
+        )},
+    ]
+    total_chars = sum(len(m["content"]) for m in messages)
+    log.info(
+        "  tool-fix context: %d failing tool(s) | %d file(s) from errors | total≈%dtok",
+        len(failures), len(mentioned), total_chars // 4,
     )
+
+    result = ollama_chat_json(messages, temperature=0.1, tag="tool-fix")
     if not result:
         log.warning("Tool fix response did not parse — no changes")
         return {"new_files": [], "edits": [], "summary": "parse error"}
     if "files" in result and "new_files" not in result and "edits" not in result:
         result["new_files"] = result.pop("files")
+    log.info(
+        "  tool-fix result: %d new file(s), %d edit(s) — %s",
+        len(result.get("new_files", [])), len(result.get("edits", [])), result.get("summary", ""),
+    )
     return result
 
 

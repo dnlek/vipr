@@ -34,6 +34,14 @@ def doc_retrieve(query: str) -> str:
 def ollama_chat(
     messages: list[dict], temperature: float = 0.3, max_tokens: int = 2048
 ) -> str:
+    total_chars = sum(len(m.get("content", "")) for m in messages)
+    log.debug(
+        "ollama_chat → %d message(s) | ~%d tok | temp=%.2f | max_tokens=%d",
+        len(messages), total_chars // 4, temperature, max_tokens,
+    )
+    for i, m in enumerate(messages):
+        log.debug("  msg[%d] %s: %d chars", i, m["role"], len(m.get("content", "")))
+
     result_holder: list[str | None] = [None]
     exc_holder: list[BaseException | None] = [None]
 
@@ -66,7 +74,9 @@ def ollama_chat(
             raise KeyboardInterrupt
     if exc_holder[0] is not None:
         raise exc_holder[0]
-    return result_holder[0]  # type: ignore[return-value]
+    raw = result_holder[0]  # type: ignore[assignment]
+    log.debug("ollama_chat ← %d chars", len(raw) if raw else 0)
+    return raw  # type: ignore[return-value]
 
 
 def check_ollama() -> bool:
@@ -86,7 +96,19 @@ def check_ollama() -> bool:
 
 
 def _log_thinking(raw: str, tag: str) -> None:
-    pass
+    if not raw:
+        return
+    blocks = re.findall(r"<think>([\s\S]*?)</think>", raw)
+    for block in blocks:
+        block = block.strip()
+        if not block:
+            continue
+        lines = block.splitlines()
+        total = len(lines)
+        shown = lines[:40]
+        preview = "\n".join(f"  │ {l}" for l in shown)
+        suffix = f"\n  │ … ({total - 40} more lines)" if total > 40 else ""
+        log.info("  [%s] thinking (%d lines):\n%s%s", tag, total, preview, suffix)
 
 
 def extract_json(raw: str) -> dict | None:
@@ -111,19 +133,21 @@ def extract_json(raw: str) -> dict | None:
 
 
 def ollama_chat_json(
-    messages: list[dict], temperature: float = 0.2, max_tokens: int = 8192
+    messages: list[dict], temperature: float = 0.2, max_tokens: int = 8192, tag: str = "llm"
 ) -> Any:
     raw = ollama_chat(messages, temperature, max_tokens=max_tokens)
+    _log_thinking(raw, tag)
     result = extract_json(raw)
     if result is not None:
         return result
-    log.warning("Response did not parse as JSON — retrying with strict reminder")
+    log.warning("[%s] response did not parse as JSON — retrying with strict reminder", tag)
     retry_messages = [
         *messages,
         {"role": "assistant", "content": raw},
         {"role": "user", "content": "Reply with ONLY the JSON object. Start with { end with }."},
     ]
     raw2 = ollama_chat(retry_messages, temperature=0.0, max_tokens=max_tokens)
+    _log_thinking(raw2, tag)
     return extract_json(raw2)
 
 

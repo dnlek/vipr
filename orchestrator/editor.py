@@ -77,7 +77,7 @@ def retry_edits_with_llm(failed_edits: list[dict], work_dir: Path) -> list[dict]
             f"  Edit {i + 1}:\n    search: {e['search']!r}\n    replace: {e['replace']!r}"
             for i, e in enumerate(edits)
         )
-        result = ollama_chat_json([
+        messages = [
             {"role": "system", "content": EDIT_RETRY_SYSTEM},
             {"role": "user", "content": (
                 f"File: {file_path}\n\n"
@@ -85,7 +85,13 @@ def retry_edits_with_llm(failed_edits: list[dict], work_dir: Path) -> list[dict]
                 f"Failed edits (search strings not found in file):\n{edits_desc}\n\n"
                 "Return a JSON array with corrected search strings."
             )},
-        ])
+        ]
+        total_chars = sum(len(m["content"]) for m in messages)
+        log.info(
+            "  edit-retry: %d failed edit(s) in %s | context≈%dtok",
+            len(edits), file_path, total_chars // 4,
+        )
+        result = ollama_chat_json(messages, tag=f"edit-retry:{file_path}")
 
         if isinstance(result, list):
             corrected.extend(result)
