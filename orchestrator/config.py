@@ -113,6 +113,9 @@ AGENT_ALLOW_RUN_COMMAND: bool = False
 # Set to 0 to disable splitting.
 MAX_EDIT_SEARCH_LINES: int = 15
 
+GIT_ENABLED: bool = True
+GH_ENABLED: bool = True
+
 
 def load_config_file(search_dirs: list[Path]) -> dict:
     for d in search_dirs:

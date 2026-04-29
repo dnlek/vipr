@@ -439,9 +439,10 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
     sep = "=" * 62
     log.info("\n%s\nTask [%s]: %s\n%s", sep, task["id"], task["title"], sep)
     branch = f"task/{task['id']}"
-    create_task_branch(branch, base_branch)
+    if config.GIT_ENABLED:
+        create_task_branch(branch, base_branch)
 
-    use_gh = github_configured()
+    use_gh = config.GIT_ENABLED and github_configured()
     pr_number: int | None = None
     pr_url = ""
 
@@ -854,6 +855,7 @@ PR approved when mean per-reviewer score <= --threshold (default 3.0).
     parser.add_argument("--no-detect", action="store_true", help="Skip project stack auto-detection")
     parser.add_argument("--no-plan", action="store_true", help="Skip planning pass before implementation")
     parser.add_argument("--no-gh", action="store_true", help="Skip gh calls")
+    parser.add_argument("--no-git", action="store_true", help="Skip git operations")
     parser.add_argument("--plan-model", default=None, help="Ollama model for planning (default: same as --model)")
     parser.add_argument("--agent-tools", action="store_true", help="Enable ReAct tool-use loop for all phases")
     parser.add_argument("--agent-max-rounds", type=int, default=None, help=f"Max tool-use rounds per phase (default {config.AGENT_MAX_ROUNDS})")
@@ -942,6 +944,8 @@ def main() -> None:
             log.warning("Project auto-detection failed", exc_info=True)
 
     config.PLAN_ENABLED = not args.no_plan
+    config.GIT_ENABLED = not args.no_git
+    config.GH_ENABLED = not args.no_gh
     config.PLAN_MODEL = args.plan_model or cfg.get("models", {}).get("plan", "")
     agent_cfg = cfg.get("agent", {})
     config.AGENT_TOOLS_ENABLED = args.agent_tools or agent_cfg.get("tools_enabled", False)
