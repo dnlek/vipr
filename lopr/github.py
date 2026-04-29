@@ -37,7 +37,10 @@ class GitHubClient:
         return {"state": "MERGED", "review_score": 0.9}
 
 
-def setup_session(github: GitHubClient, base_branch: str, timestamp: str) -> str:
+def setup_session(github: GitHubClient, base_branch: str, timestamp: str, no_git: bool = False) -> str:
+    if no_git:
+        logger.info("Skipping session setup (no_git=True)")
+        return f"lopr/session-{timestamp}"
     session_branch = f"lopr/session-{timestamp}"
     github.create_branch(base_branch, session_branch)
     return session_branch
@@ -49,7 +52,11 @@ def finalize_session(
     base_branch: str,
     tasks: list,
     title_prefix: str = "lopr session",
+    no_git: bool = False,
 ) -> str:
+    if no_git:
+        logger.info("Skipping session finalization (no_git=True)")
+        return ""
     timestamp = session_branch.split("-")[-1]
     title = f"{title_prefix} {timestamp}"
     
@@ -66,7 +73,11 @@ def merge_task_into_session(
     task_branch: str,
     session_branch: str,
     squash: bool = True,
+    no_git: bool = False,
 ):
+    if no_git:
+        logger.info("Skipping merge into session (no_git=True)")
+        return
     method = "squash" if squash else "merge"
     github.merge_branch(task_branch, session_branch, merge_method=method)
     logger.info(f"Merged {task_branch} into {session_branch}")

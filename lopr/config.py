@@ -9,3 +9,4 @@ class Config:
     session_branch: Optional[str] = None
     review_threshold: float = 0.8
     squash_merge: bool = True
+    no_git: bool = False
