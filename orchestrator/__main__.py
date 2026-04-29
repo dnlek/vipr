@@ -557,10 +557,11 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
             )
         # ─────────────────────────────────────────────────────────────────────
 
-        sha = commit_all(f"[{task['id']}] cycle {cycle}: {result.get('summary', 'update')}")
-        if sha is None and cycle > 1:
-            log.info("No file changes detected — stopping early")
-            break
+        if config.GIT_ENABLED:
+            sha = commit_all(f"[{task['id']}] cycle {cycle}: {result.get('summary', 'update')}")
+            if sha is None and cycle > 1:
+                log.info("No file changes detected — stopping early")
+                break
 
         if use_gh:
             try:
@@ -598,7 +599,7 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
             "summary": result.get("summary", ""),
         })
 
-        if avg_score <= config.THRESHOLD:
+        if use_gh and avg_score <= config.THRESHOLD:
             log.info("Avg score %.1f <= threshold %.1f — PR APPROVED", avg_score, config.THRESHOLD)
             _squash_and_push()
             if use_gh and pr_number:
@@ -998,7 +999,7 @@ def main() -> None:
 
     if args.task:
         tasks = [{
-            "id": i,
+            "id": f"local__{i}",
             "title": t,
             "description": t
         } for i, t in enumerate(args.task)]

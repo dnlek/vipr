@@ -1,8 +1,7 @@
-import ast
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import patch
 
 from orchestrator import config
 from orchestrator.tools import (
@@ -17,7 +16,6 @@ from orchestrator.tools import (
     _tool_get_lines,
     _tool_run_command,
     _tool_search_file,
-    _tool_search_repo,
 )
 
 
@@ -68,7 +66,9 @@ class TestGetFunction(unittest.TestCase):
         assert "return" in result
 
     def test_missing_function_error(self):
-        result = _tool_get_function({"path": "mod.py", "name": "nonexistent"}, work_dir=self.work_dir)
+        result = _tool_get_function(
+            {"path": "mod.py", "name": "nonexistent"}, work_dir=self.work_dir
+        )
         assert "Error" in result and "nonexistent" in result
 
     def test_missing_file_error(self):
@@ -126,7 +126,9 @@ class TestSearchFile(unittest.TestCase):
         assert "def bar" in result
 
     def test_no_matches(self):
-        result = _tool_search_file({"path": "src.py", "query": "nonexistent_xyz"}, work_dir=self.work_dir)
+        result = _tool_search_file(
+            {"path": "src.py", "query": "nonexistent_xyz"}, work_dir=self.work_dir
+        )
         assert "No matches" in result
 
     def test_missing_file_error(self):
@@ -243,9 +245,11 @@ class TestAgentLoop(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_direct_final_output(self):
-        from orchestrator.agent_loop import run_agent_loop
-        final = {"new_files": [], "edits": [], "summary": "done"}
         import json
+
+        from orchestrator.agent_loop import run_agent_loop
+
+        final = {"new_files": [], "edits": [], "summary": "done"}
         with patch("orchestrator.agent_loop.ollama_chat", return_value=json.dumps(final)):
             result = run_agent_loop(
                 [{"role": "user", "content": "implement x"}],
@@ -254,12 +258,17 @@ class TestAgentLoop(unittest.TestCase):
         assert result == final
 
     def test_tool_call_then_final_output(self):
-        from orchestrator.agent_loop import run_agent_loop
         import json
+
+        from orchestrator.agent_loop import run_agent_loop
+
         tool_call = json.dumps({"tool": "get_code", "args": {"path": "foo.py"}})
         final = json.dumps({"edits": [], "summary": "done"})
         responses = iter([tool_call, final])
-        with patch("orchestrator.agent_loop.ollama_chat", side_effect=lambda *a, **kw: next(responses)):
+        with patch(
+            "orchestrator.agent_loop.ollama_chat",
+            side_effect=lambda *a, **kw: next(responses),
+        ):
             result = run_agent_loop(
                 [{"role": "user", "content": "implement x"}],
                 work_dir=self.work_dir,
@@ -267,8 +276,10 @@ class TestAgentLoop(unittest.TestCase):
         assert result["summary"] == "done"
 
     def test_max_rounds_returns_none(self):
-        from orchestrator.agent_loop import run_agent_loop
         import json
+
+        from orchestrator.agent_loop import run_agent_loop
+
         tool_call = json.dumps({"tool": "get_code", "args": {"path": "foo.py"}})
         with patch("orchestrator.agent_loop.ollama_chat", return_value=tool_call):
             result = run_agent_loop(
@@ -279,11 +290,16 @@ class TestAgentLoop(unittest.TestCase):
         assert result is None
 
     def test_no_json_triggers_retry(self):
-        from orchestrator.agent_loop import run_agent_loop
         import json
+
+        from orchestrator.agent_loop import run_agent_loop
+
         final = json.dumps({"edits": [], "summary": "ok"})
         responses = iter(["not json at all", final])
-        with patch("orchestrator.agent_loop.ollama_chat", side_effect=lambda *a, **kw: next(responses)):
+        with patch(
+            "orchestrator.agent_loop.ollama_chat",
+            side_effect=lambda *a, **kw: next(responses),
+        ):
             result = run_agent_loop(
                 [{"role": "user", "content": "x"}],
                 work_dir=self.work_dir,

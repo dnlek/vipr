@@ -1,10 +1,6 @@
 import logging
-from datetime import datetime
-from lopr.github import (
-    setup_session,
-    finalize_session,
-    merge_task_into_session,
-)
+
+
 
 logger = logging.getLogger(__name__)
 
@@ -17,14 +13,13 @@ class Task:
 
 def run_tasks(config, tasks: list):
     session_branch = None
-    
+
     if not config.isolated:
         # Session branch mode
         # Note: github client needs to be initialized here or passed in
         # For this example, we assume a global or injected github client
-        from lopr.github import GitHubClient
         # github = GitHubClient(repo="example/repo", token="...")
-        # session_branch = setup_session(github, config.base_branch, timestamp)
+        # session_branch = setup_session(github, config.base_branch, timestamp, no_git=no_git)
         # config.session_branch = session_branch
         logger.info(f"Session branch mode: {session_branch}")
     else:

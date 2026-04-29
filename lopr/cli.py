@@ -1,5 +1,5 @@
 import argparse
-import sys
+
 from lopr.config import Config
 from lopr.executor import run_tasks
 
@@ -29,7 +29,7 @@ def main(argv=None):
         review_threshold=args.threshold,
     )
     # Placeholder for task loading logic
-    tasks = [] 
+    tasks = []
     run_tasks(config, tasks)
 
 
