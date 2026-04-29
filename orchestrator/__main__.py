@@ -853,6 +853,7 @@ PR approved when mean per-reviewer score <= --threshold (default 3.0).
     parser.add_argument("--no-resume", action="store_true", help="Skip checking for open PRs from previous runs")
     parser.add_argument("--no-detect", action="store_true", help="Skip project stack auto-detection")
     parser.add_argument("--no-plan", action="store_true", help="Skip planning pass before implementation")
+    parser.add_argument("--no-gh", action="store_true", help="Skip gh calls")
     parser.add_argument("--plan-model", default=None, help="Ollama model for planning (default: same as --model)")
     parser.add_argument("--agent-tools", action="store_true", help="Enable ReAct tool-use loop for all phases")
     parser.add_argument("--agent-max-rounds", type=int, default=None, help=f"Max tool-use rounds per phase (default {config.AGENT_MAX_ROUNDS})")
@@ -887,6 +888,7 @@ PR approved when mean per-reviewer score <= --threshold (default 3.0).
         choices=["open", "closed", "all"],
         help="GitHub issue state to fetch (default: open)",
     )
+    parser.add_argument("--task", help="Task to work on next", nargs='+')
     return parser
 
 
@@ -949,7 +951,7 @@ def main() -> None:
         config.AGENT_MAX_ROUNDS = int(agent_cfg["max_rounds"])
     config.AGENT_ALLOW_RUN_COMMAND = args.allow_run_command or agent_cfg.get("allow_run_command", False)
 
-    using_github = args.tasks is None
+    using_github = args.tasks is None and not args.no_gh 
 
     log.info(
         "Config — model: %s | work-dir: %s | git: %s | gh: %s | threshold: %.1f/10.0 | max-cycles: %d"
@@ -989,7 +991,15 @@ def main() -> None:
 
     tasks_path: Path | None = None
 
-    if args.tasks:
+
+    if args.task:
+        tasks = [{
+            "id": i,
+            "title": t,
+            "description": t
+        } for i, t in enumerate(args.task)]
+
+    elif args.tasks:
         tasks_path = Path(args.tasks)
         if not tasks_path.exists():
             log.error("Tasks file not found: %s", tasks_path)
