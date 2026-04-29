@@ -16,7 +16,6 @@ class Task:
 
 
 def run_tasks(config, tasks: list):
-    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     session_branch = None
     
     if not config.isolated:
@@ -32,8 +31,7 @@ def run_tasks(config, tasks: list):
         logger.info("Isolated mode: each task targets base branch directly")
 
     for task in tasks:
-        task_branch = f"lopr/task-{task.id}"
-        
+
         # Determine base branch for task PR
         if config.isolated:
             base = config.base_branch
