@@ -87,7 +87,7 @@ class TestProjectProfile(unittest.TestCase):
 
     def test_as_context_str_has_header(self):
         s = StackProfile("Python (uv)", "python", ".", "uv", test_cmd="uv run pytest")
-        p = ProjectProfile(work_dir=Path("."), stacks=[s])
+        p = ProjectProfile(work_dir=Path(), stacks=[s])
         ctx = p.as_context_str()
         assert ctx.startswith("## Project Stack")
         assert "Python (uv)" in ctx
@@ -95,7 +95,7 @@ class TestProjectProfile(unittest.TestCase):
     def test_as_cycle_tools_aggregates(self):
         s1 = StackProfile("Python", "python", ".", "uv", test_cmd="uv run pytest")
         s2 = StackProfile("Node", "nodejs", "web", "npm", test_cmd="npm test")
-        p = ProjectProfile(work_dir=Path("."), stacks=[s1, s2])
+        p = ProjectProfile(work_dir=Path(), stacks=[s1, s2])
         tools = p.as_cycle_tools()
         names = [t["name"] for t in tools]
         assert "test:python" in names

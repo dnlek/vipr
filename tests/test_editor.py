@@ -6,7 +6,6 @@ from unittest.mock import patch
 from orchestrator.editor import (
     EDIT_SPLIT_SYSTEM,
     _split_one_edit,
-    apply_edits,
     split_large_edits,
 )
 

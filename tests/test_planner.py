@@ -60,7 +60,7 @@ class TestParsePlan(unittest.TestCase):
         assert plan["files_to_touch"] == []
 
     def test_existing_files_kept(self, tmp_path=None):
-        import tempfile, os
+        import tempfile
         with tempfile.TemporaryDirectory() as tmpdir:
             config.WORK_DIR = Path(tmpdir)
             existing = Path(tmpdir) / "real_file.py"
@@ -165,7 +165,12 @@ class TestPlanTask(unittest.TestCase):
 
         with patch(
             "orchestrator.planner.ollama_chat_json",
-            return_value={"files_to_touch": [], "new_files": [], "approach": "refactor foo", "notes": ""},
+            return_value={
+                "files_to_touch": [],
+                "new_files": [],
+                "approach": "refactor foo",
+                "notes": "",
+            },
         ):
             plan = plan_task({"title": "T", "description": "D"}, "")
 
