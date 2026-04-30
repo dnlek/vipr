@@ -169,25 +169,26 @@ def run_preflight_checks(need_gh: bool) -> None:
         else:
             log.info("gh auth: OK")
 
-    r = _run(config.GIT_CMD, ["remote", "get-url", "origin"], cwd=config.WORK_DIR, check=False)
-    if r.returncode != 0:
-        warnings.append(
-            "No 'origin' remote configured. Branches stay local. "
-            f"Add one with: {config.GIT_CMD} remote add origin <url>"
-        )
-    else:
-        log.info("origin: %s", r.stdout.strip())
+    if config.GIT_ENABLED:
+        r = _run(config.GIT_CMD, ["remote", "get-url", "origin"], cwd=config.WORK_DIR, check=False)
+        if r.returncode != 0:
+            warnings.append(
+                "No 'origin' remote configured. Branches stay local. "
+                f"Add one with: {config.GIT_CMD} remote add origin <url>"
+            )
+        else:
+            log.info("origin: %s", r.stdout.strip())
 
-    r = _run(config.GIT_CMD, ["status", "--porcelain"], cwd=config.WORK_DIR, check=False)
-    if r.stdout.strip():
-        warnings.append("Working tree has uncommitted changes — agent commits may include them")
+        r = _run(config.GIT_CMD, ["status", "--porcelain"], cwd=config.WORK_DIR, check=False)
+        if r.stdout.strip():
+            warnings.append("Working tree has uncommitted changes — agent commits may include them")
 
-    for w in warnings:
-        log.warning("Pre-flight: %s", w)
-    if errors:
-        for e in errors:
-            log.error("Pre-flight FAILED: %s", e)
-        raise RuntimeError(f"{len(errors)} pre-flight check(s) failed — see above")
+        for w in warnings:
+            log.warning("Pre-flight: %s", w)
+        if errors:
+            for e in errors:
+                log.error("Pre-flight FAILED: %s", e)
+            raise RuntimeError(f"{len(errors)} pre-flight check(s) failed — see above")
 
 
 def implement(task: dict) -> dict:
