@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from orchestrator.tools.apply_patch import ENTRY as _apply_patch
 from orchestrator.tools.get_chunk_text import ENTRY as _get_chunk_text
 from orchestrator.tools.get_chunks import ENTRY as _get_chunks
 from orchestrator.tools.get_code import ENTRY as _get_code
@@ -17,6 +18,7 @@ from orchestrator.tools.search_repo import ENTRY as _search_repo
 from orchestrator.tools.vector_search import ENTRY as _vector_search
 
 TOOL_REGISTRY: dict[str, dict] = {
+    "apply_patch": _apply_patch,
     "get_chunk_text": _get_chunk_text,
     "get_chunks": _get_chunks,
     "get_code": _get_code,

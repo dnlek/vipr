@@ -85,6 +85,7 @@ class TestBuildToolsPrompt(unittest.TestCase):
 
     def test_implement_tools_has_run_tools(self):
         prompt = build_tools_prompt(IMPLEMENT_TOOLS)
+        assert "apply_patch" in prompt
         assert "run_tests" in prompt
         assert "run_linter" in prompt
 

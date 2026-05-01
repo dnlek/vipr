@@ -55,6 +55,7 @@ IMPLEMENT_TOOLS = [
     "get_code",
     "get_function",
     "get_lines",
+    "apply_patch",
     "move_path",
     "search_repo",
     "run_command",
