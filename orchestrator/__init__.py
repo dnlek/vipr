@@ -31,6 +31,7 @@ from .github import (
 from .llm import (
     _log_thinking,
     _parse_plain_review,
+    check_llm,
     classify_diff,
     doc_retrieve,
     extract_json,
@@ -138,6 +139,7 @@ __all__ = [  # noqa: RUF022  — grouped by area, not strict alphabetical order
     # llm
     "_log_thinking",
     "_parse_plain_review",
+    "check_llm",
     "classify_diff",
     "doc_retrieve",
     "extract_json",

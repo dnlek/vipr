@@ -11,6 +11,9 @@ DEFAULT_THRESHOLD = 3.0
 OLLAMA_URL = "http://localhost:11434"
 DOC_FILES = ["ARCHITECTURE.md", "MANIFESTO.md", "CONTRIBUTING.md", "DECISIONS.md", "README.md"]
 
+# LLM: ollama | openai | anthropic | google (aliases gpt, claude, gemini — see providers pkg)
+DEFAULT_LLM_PROVIDER = "ollama"
+
 PERSPECTIVES: list[dict[str, str]] = [
     {
         "name": "security",
@@ -89,6 +92,7 @@ GITHUB_REPO: str = ""
 GITHUB_ISSUE_LABELS: list[str] = []
 GITHUB_ISSUE_STATE: str = "open"
 MODEL: str = DEFAULT_MODEL
+LLM_PROVIDER: str = DEFAULT_LLM_PROVIDER
 EMBED_MODEL: str = DEFAULT_EMBED_MODEL
 MAX_CYCLES: int = DEFAULT_MAX_CYCLES
 THRESHOLD: float = DEFAULT_THRESHOLD

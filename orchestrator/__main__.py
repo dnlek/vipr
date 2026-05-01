@@ -42,7 +42,7 @@ from .github import (
     gh_push_branch,
     github_configured,
 )
-from .llm import check_ollama, load_project_docs, ollama_chat_json
+from .llm import check_llm, load_project_docs, ollama_chat_json
 from .planner import is_answer_question_intent, plan_task
 from .progress import StatusAwareHandler
 from .repo_map import build_repo_map
@@ -1321,6 +1321,12 @@ def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
     )
     config.GITHUB_ISSUE_STATE = cli_cfg.issue_state or gh_cfg.get("issue_state", "open")
     config.MODEL = cli_cfg.model
+    llm_cfg = cfg.get("llm", {})
+    env_provider = os.environ.get("LLM_PROVIDER", "").strip()
+    config.LLM_PROVIDER = (
+        str(llm_cfg.get("provider", env_provider or config.LLM_PROVIDER)).strip().lower()
+        or config.DEFAULT_LLM_PROVIDER
+    )
     config.MAX_CYCLES = cli_cfg.max_cycles
     config.THRESHOLD = cli_cfg.threshold
     pr_base = cli_cfg.pr_base or gh_cfg.get("pr_base") or None
@@ -1365,9 +1371,10 @@ def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
 
     log.info(
         (
-            "Config — model: %s | work-dir: %s | git: %s | gh: %s | "
+            "Config — llm: %s | model: %s | work-dir: %s | git: %s | gh: %s | "
             "threshold: %.1f/10.0 | max-cycles: %d | base-branch: %s | pr-base: %s"
         ),
+        config.LLM_PROVIDER,
         config.MODEL,
         config.WORK_DIR,
         config.GIT_CMD,
@@ -1400,7 +1407,7 @@ def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
     except RuntimeError:
         sys.exit(1)
 
-    if not cli_cfg.no_check and not check_ollama():
+    if not cli_cfg.no_check and not check_llm():
         log.error("Start Ollama first:  ollama serve")
         sys.exit(1)
 
