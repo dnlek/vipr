@@ -124,7 +124,9 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) 
             result = _parse_plain_review("", perspective)
     else:
         _tag = f"review:{perspective['name']}"
-        raw = ollama_chat(messages, temperature=0.3, max_tokens=2048, tag=_tag)
+        raw = ollama_chat(
+            messages, temperature=0.3, max_tokens=2048, tag=_tag, think=False
+        )
         _log_thinking(raw, tag=perspective["name"])
         result = extract_json(raw or "")
 
@@ -139,7 +141,9 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) 
                 {"role": "assistant", "content": raw},
                 {"role": "user", "content": "Reply with ONLY the JSON object. Start with { end with }."},
             ]
-            raw2 = ollama_chat(retry_messages, temperature=0.0, max_tokens=2048, tag=_tag)
+            raw2 = ollama_chat(
+                retry_messages, temperature=0.0, max_tokens=2048, tag=_tag, think=False
+            )
             _log_thinking(raw2, tag=perspective["name"])
             result = extract_json(raw2 or "")
 

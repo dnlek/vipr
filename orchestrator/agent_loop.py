@@ -29,6 +29,7 @@ def run_agent_loop(
     max_rounds: int | None = None,
     model: str | None = None,
     tag: str = "agent",
+    max_tokens: int = 8192,
 ) -> Any:
     """
     Run a tool-use loop over messages until the LLM produces final output or
@@ -42,7 +43,14 @@ def run_agent_loop(
 
     for round_num in range(1, effective_max + 1):
         log.info("  [%s] agent round %d/%d", tag, round_num, effective_max)
-        raw = ollama_chat(history, temperature=0.1, model=model, tag=tag)
+        raw = ollama_chat(
+            history,
+            temperature=0.1,
+            max_tokens=max_tokens,
+            model=model,
+            tag=tag,
+            think=False,
+        )
         _log_thinking(raw, tag)
 
         parsed = extract_json(raw)

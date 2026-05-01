@@ -32,12 +32,37 @@ def doc_retrieve(query: str) -> str:
     return config.PROJECT_CONTEXT
 
 
+def _assistant_text_from_ollama_chat_response(data: dict) -> str:
+    """
+    Read assistant text from Ollama /api/chat JSON.
+
+    Thinking models (e.g. Qwen3) may fill message.thinking and leave message.content
+    empty; merge so agent JSON loops and structured calls still see text.
+    """
+    msg = data.get("message") or {}
+    if not isinstance(msg, dict):
+        return ""
+    content = msg.get("content") or ""
+    thinking = msg.get("thinking") or ""
+    if content.strip():
+        return content
+    if thinking.strip():
+        log.warning(
+            "ollama_chat: message.content empty but message.thinking has %d chars — "
+            "using thinking as assistant text (request uses think:false to prefer content)",
+            len(thinking),
+        )
+        return thinking
+    return content or ""
+
+
 def ollama_chat(
     messages: list[dict],
     temperature: float = 0.3,
     max_tokens: int = 2048,
     model: str | None = None,
     tag: str = "",
+    think: bool | None = False,
 ) -> str:
     effective_model = model or config.MODEL
     total_chars = sum(len(m.get("content", "")) for m in messages)
@@ -51,27 +76,25 @@ def ollama_chat(
 
     def _call() -> None:
         try:
+            payload: dict[str, Any] = {
+                "model": effective_model,
+                "messages": messages,
+                "stream": False,
+                "options": {
+                    "temperature": temperature,
+                    "num_ctx": 32768,
+                    "num_predict": max_tokens,
+                },
+            }
+            if think is not None:
+                payload["think"] = think
             resp = requests.post(
                 f"{config.OLLAMA_URL}/api/chat",
-                json={
-                    "model": effective_model,
-                    "messages": messages,
-                    "stream": False,
-                    "options": {
-                        "temperature": temperature,
-                        "num_ctx": 32768,
-                        "num_predict": max_tokens,
-                    },
-                },
+                json=payload,
                 timeout=900,
             )
             resp.raise_for_status()
-            data = resp.json()
-            result_holder[0] = (
-                data.get("message", {}).get("content") or "",
-                data.get("prompt_eval_count", 0),
-                data.get("eval_count", 0),
-            )
+            result_holder[0] = resp.json()
         except BaseException as exc:
             exc_holder[0] = exc
 
@@ -93,7 +116,23 @@ def ollama_chat(
             raise exc_holder[0]
 
         if result_holder[0] is not None:
-            content, prompt_tokens, compl_tokens = result_holder[0]
+            data = result_holder[0]
+            content = _assistant_text_from_ollama_chat_response(data)
+            prompt_tokens = int(data.get("prompt_eval_count") or 0)
+            compl_tokens = int(data.get("eval_count") or 0)
+            if not content.strip():
+                if max_tokens > 0 and compl_tokens >= max_tokens - 2:
+                    log.warning(
+                        "ollama_chat: empty assistant text with eval_count=%d near num_predict=%d — "
+                        "completion may be truncated; increase max_tokens for this call",
+                        compl_tokens,
+                        max_tokens,
+                    )
+                log.warning(
+                    "ollama_chat: assistant text still empty; response keys=%s message=%r",
+                    list(data.keys())[:24],
+                    data.get("message"),
+                )
 
         status.finish(prompt=prompt_tokens, compl=compl_tokens)
 
@@ -119,7 +158,7 @@ def check_ollama() -> bool:
 
 _THINKING_BLOCK_PATTERNS = (
     r"<think>([\s\S]*?)</think>",
-    r"<think>([\s\S]*?)</think>",
+    r"<redacted_reasoning>([\s\S]*?)</redacted_reasoning>",
     r"<thinking>([\s\S]*?)</thinking>",
 )
 
@@ -216,7 +255,9 @@ def ollama_chat_json(
     tag: str = "llm",
     model: str | None = None,
 ) -> Any:
-    raw = ollama_chat(messages, temperature, max_tokens=max_tokens, model=model, tag=tag)
+    raw = ollama_chat(
+        messages, temperature, max_tokens=max_tokens, model=model, tag=tag, think=False
+    )
     _log_thinking(raw, tag)
     result = extract_json(raw)
     if result is not None:
@@ -228,7 +269,14 @@ def ollama_chat_json(
         {"role": "assistant", "content": raw},
         {"role": "user", "content": "Reply with ONLY the JSON object. Start with { end with }."},
     ]
-    raw2 = ollama_chat(retry_messages, temperature=0.0, max_tokens=max_tokens, model=model, tag=tag)
+    raw2 = ollama_chat(
+        retry_messages,
+        temperature=0.0,
+        max_tokens=max_tokens,
+        model=model,
+        tag=tag,
+        think=False,
+    )
     _log_thinking(raw2, tag)
     result2 = extract_json(raw2)
     if result2 is not None:
