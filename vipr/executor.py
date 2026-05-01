@@ -1,7 +1,5 @@
 import logging
 
-
-
 logger = logging.getLogger(__name__)
 
 
@@ -34,17 +32,17 @@ def run_tasks(config, tasks: list):
             base = config.session_branch
 
         logger.info(f"Processing task {task.id} against {base}")
-        
+
         # 1. Create task branch and PR
         # pr_url = github.create_pr(task_branch, base, f"Task {task.id}", "...")
-        
+
         # 2. Wait for review / fix cycle
         # review_score = await wait_for_review(pr_url)
         review_score = 0.9  # Placeholder
-        
+
         if review_score >= config.review_threshold:
             logger.info(f"Task {task.id} approved (score: {review_score})")
-            
+
             if config.isolated:
                 # Merge directly to base branch
                 # github.merge_pr(pr_number, merge_method="squash")

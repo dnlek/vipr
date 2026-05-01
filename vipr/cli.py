@@ -73,6 +73,8 @@ PR approved when mean per-reviewer score <= --threshold (default 3.0).
 
 Debug one agent tool (short output on stdout):
   lopr tool TOOL_NAME --help
+  lopr tool run_linter          # uses [cycle].tools or auto-detected lint from the repo
+  lopr tool run_tests           # same for tests
         """,
     )
     parser.add_argument("--work-dir", default=".", help="Working directory")
@@ -192,9 +194,12 @@ def _tool_cli_kv_pairs(pairs: list[str]) -> dict[str, str]:
     return out
 
 
-def _apply_orchestrator_config_for_tool_cli(work_dir: Path, allow_run_command: bool) -> None:
+def _apply_orchestrator_config_for_tool_cli(
+    work_dir: Path, allow_run_command: bool, *, no_detect: bool = False
+) -> None:
     """Minimal orchestrator.config setup so run_tests / run_linter / run_command behave."""
     from orchestrator import config as oc
+    from orchestrator.autodetect import detect_project
     from orchestrator.config import load_config_file
 
     oc.WORK_DIR = work_dir.resolve()
@@ -203,9 +208,21 @@ def _apply_orchestrator_config_for_tool_cli(work_dir: Path, allow_run_command: b
     tool_cfg = cfg.get("tools", {})
     oc.GIT_CMD = cmds.get("git", tool_cfg.get("git_cmd", "git"))
     oc.GH_CMD = cmds.get("gh", tool_cfg.get("gh_cmd", "gh"))
-    oc.CYCLE_TOOLS = cfg.get("cycle", {}).get("tools", [])
+    oc.CYCLE_TOOLS = list(cfg.get("cycle", {}).get("tools", []))
     agent_cfg = cfg.get("agent", {})
     oc.AGENT_ALLOW_RUN_COMMAND = allow_run_command or agent_cfg.get("allow_run_command", False)
+
+    if not no_detect:
+        try:
+            oc.PROJECT_PROFILE = detect_project(oc.WORK_DIR)
+            detected = oc.PROJECT_PROFILE.as_cycle_tools()
+            if detected:
+                explicit_names = {t["name"] for t in oc.CYCLE_TOOLS}
+                extra = [t for t in detected if t["name"] not in explicit_names]
+                if extra:
+                    oc.CYCLE_TOOLS = oc.CYCLE_TOOLS + extra
+        except Exception:
+            oc.PROJECT_PROFILE = None
 
 
 def main_tool(argv: list[str]) -> None:
@@ -217,7 +234,9 @@ def main_tool(argv: list[str]) -> None:
         prog="lopr tool",
         description=(
             "Run one orchestrator agent tool and print its string result. "
-            "Reads .orchestrator.toml in --work-dir for cycle tools and allow_run_command."
+            "Reads .orchestrator.toml in --work-dir for cycle tools and allow_run_command. "
+            "When [cycle].tools is empty, project stack auto-detection fills test/lint commands "
+            "(same as full orchestrator) unless --no-detect."
         ),
     )
     parser.add_argument(
@@ -255,9 +274,16 @@ def main_tool(argv: list[str]) -> None:
         action="store_true",
         help="Enable run_command shell (overrides .orchestrator.toml for this invocation)",
     )
+    parser.add_argument(
+        "--no-detect",
+        action="store_true",
+        help="Do not merge auto-detected test/lint cycle tools (only [cycle].tools from TOML)",
+    )
     ns = parser.parse_args(argv)
     work_dir = (ns.work_dir or Path.cwd()).resolve()
-    _apply_orchestrator_config_for_tool_cli(work_dir, ns.allow_run_command)
+    _apply_orchestrator_config_for_tool_cli(
+        work_dir, ns.allow_run_command, no_detect=ns.no_detect
+    )
 
     tool_args: dict = {}
     if ns.args_json:

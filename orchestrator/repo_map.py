@@ -166,7 +166,7 @@ def compute_import_ref_counts(work_dir: Path) -> tuple[list[str], dict[str, int]
         return [], {}
     py_set = set(py_files)
     module_to_path = _build_module_index(py_files)
-    ref_counts: dict[str, int] = {p: 0 for p in py_files}
+    ref_counts: dict[str, int] = dict.fromkeys(py_files, 0)
 
     for rel_path in py_files:
         for target in _import_targets(rel_path, work_dir, module_to_path, py_set):

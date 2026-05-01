@@ -1,5 +1,4 @@
 import logging
-from pathlib import Path
 
 from . import config
 from .llm import ollama_chat_json
@@ -64,7 +63,7 @@ def plan_task(task: dict, repo_map: str) -> dict:
 
     if config.AGENT_TOOLS_ENABLED:
         from .agent_loop import run_agent_loop
-        from .tools import build_tools_prompt, PLAN_TOOLS
+        from .tools import PLAN_TOOLS, build_tools_prompt
         system = PLAN_SYSTEM + "\n\n" + build_tools_prompt(PLAN_TOOLS) + _TOOLS_SUFFIX
     else:
         system = PLAN_SYSTEM

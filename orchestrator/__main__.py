@@ -29,7 +29,6 @@ from .executor import (
     squash_branch_commits,
     write_files,
 )
-from .syntax_check import SOURCE_SYNTAX_SUFFIXES, check_syntax
 from .github import (
     detect_github_owner_repo,
     fetch_github_issues,
@@ -48,6 +47,7 @@ from .planner import plan_task
 from .progress import StatusAwareHandler
 from .repo_map import build_repo_map
 from .reviewer import run_all_reviews
+from .syntax_check import SOURCE_SYNTAX_SUFFIXES, check_syntax
 
 log = logging.getLogger(__name__)
 
@@ -995,7 +995,7 @@ def resume_open_prs(base_branch: str) -> bool:
                 if gh_merge_pr(pr_number):
                     print(f"  Merged PR #{pr_number}.")
                 else:
-                    print(f"  Merge failed — left open.")
+                    print("  Merge failed — left open.")
 
     print(f"\n{'─' * width}")
     return False
