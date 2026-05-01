@@ -154,7 +154,7 @@ def retry_edits_with_llm(failed_edits: list[dict], work_dir: Path) -> list[dict]
             "  edit-retry: %d failed edit(s) in %s | context≈%dtok",
             len(edits), file_path, total_chars // 4,
         )
-        result = ollama_chat_json(messages, tag=f"edit-retry:{file_path}")
+        result = ollama_chat_json(messages, tag=f"edit-retry:{file_path}", role="edit")
 
         if isinstance(result, list):
             corrected.extend(result)
@@ -221,7 +221,9 @@ def _split_one_edit(edit: dict, work_dir: Path) -> list[dict]:
     total_chars = sum(len(m["content"]) for m in messages)
     log.info("  edit-split: %s | context≈%dtok", file_path, total_chars // 4)
 
-    result = ollama_chat_json(messages, temperature=0.05, tag=f"edit-split:{file_path}")
+    result = ollama_chat_json(
+        messages, temperature=0.05, tag=f"edit-split:{file_path}", role="edit"
+    )
     if isinstance(result, list) and result:
         log.info("  edit-split: split %d-line edit → %d smaller edit(s)", n_lines, len(result))
         return result

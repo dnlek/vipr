@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import logging
-import os
 from typing import Any
 
 import requests
 
 from orchestrator import config
+from orchestrator.llm_roles import get_api_key_for_provider
 
 from .base import ChatResult
 
@@ -53,9 +53,11 @@ def chat(
     think: bool | None = None,
 ) -> ChatResult:
     del think
-    key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+    key = get_api_key_for_provider("anthropic")
     if not key:
-        raise RuntimeError("ANTHROPIC_API_KEY is not set")
+        raise RuntimeError(
+            "Anthropic API key missing: set [llm.api_keys] anthropic=… or ANTHROPIC_API_KEY"
+        )
     m = (model or config.MODEL or _DEFAULT_MODEL).strip()
     system, api_messages = _split_system_and_messages(messages)
     if not api_messages:
@@ -95,7 +97,7 @@ def chat(
 
 
 def check() -> bool:
-    if not os.environ.get("ANTHROPIC_API_KEY", "").strip():
-        log.warning("ANTHROPIC_API_KEY not set — cannot use Claude provider")
+    if not get_api_key_for_provider("anthropic"):
+        log.warning("Anthropic API key missing — cannot use Claude provider")
         return False
     return True

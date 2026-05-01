@@ -93,6 +93,10 @@ GITHUB_ISSUE_LABELS: list[str] = []
 GITHUB_ISSUE_STATE: str = "open"
 MODEL: str = DEFAULT_MODEL
 LLM_PROVIDER: str = DEFAULT_LLM_PROVIDER
+# From ~/.vipr/config.toml + .vipr.toml [llm.api_keys] — keys: openai, anthropic, google (optional ollama)
+LLM_API_KEYS: dict[str, str] = {}
+# [llm.roles.<name>] with optional provider + model; roles: planner, implement, review, ask, fix, tool_fix, edit
+LLM_ROLE_OVERRIDES: dict[str, dict[str, str]] = {}
 EMBED_MODEL: str = DEFAULT_EMBED_MODEL
 MAX_CYCLES: int = DEFAULT_MAX_CYCLES
 THRESHOLD: float = DEFAULT_THRESHOLD

@@ -3,6 +3,7 @@ from typing import Any
 
 from . import config
 from .llm import ollama_chat_json
+from .llm_roles import resolve_effective_llm
 
 log = logging.getLogger(__name__)
 
@@ -126,14 +127,15 @@ def plan_task(task: dict, repo_map: str) -> dict[str, Any]:
     """
     Produce a structured plan: intent, summary, per-path targets, and optional context_chunks.
 
-    Uses config.PLAN_MODEL when set, falls back to config.MODEL. Returns an empty plan
-    if planning is disabled or the LLM response can't be parsed.
+    Uses ``[llm.roles.planner]`` / ``PLAN_MODEL`` / ``MODEL`` (see ``resolve_effective_llm``).
+    Returns an empty plan if planning is disabled or the LLM response can't be parsed.
     """
     if not config.PLAN_ENABLED:
         return _empty_plan()
 
-    model = config.PLAN_MODEL or config.MODEL
-    log.info("Planning task: %s (model: %s)", task["title"], model)
+    expl = (config.PLAN_MODEL or "").strip() or None
+    _prov, model = resolve_effective_llm("planner", expl)
+    log.info("Planning task: %s (llm: %s / %s)", task["title"], _prov, model)
 
     user_msg = f"Task: {task['title']}\n\n{task['description']}"
     if repo_map:
@@ -158,9 +160,13 @@ def plan_task(task: dict, repo_map: str) -> dict[str, Any]:
     )
 
     if config.AGENT_TOOLS_ENABLED:
-        result = run_agent_loop(messages, work_dir=config.WORK_DIR, model=model, tag="plan")
+        result = run_agent_loop(
+            messages, work_dir=config.WORK_DIR, model=model, tag="plan", role="planner"
+        )
     else:
-        result = ollama_chat_json(messages, temperature=0.1, tag="plan", model=model)
+        result = ollama_chat_json(
+            messages, temperature=0.1, tag="plan", model=model, role="planner"
+        )
 
     return _parse_plan(result)
 

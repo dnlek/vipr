@@ -40,6 +40,7 @@ def run_agent_loop(
     model: str | None = None,
     tag: str = "agent",
     max_tokens: int = 8192,
+    role: str | None = None,
 ) -> Any:
     """
     Run a tool-use loop over messages until the LLM produces final output or
@@ -66,6 +67,7 @@ def run_agent_loop(
             model=model,
             tag=tag,
             think=False,
+            role=role,
         )
         _log_thinking(raw, tag)
 

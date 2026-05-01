@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import logging
-import os
 from typing import Any
 from urllib.parse import quote
 
 import requests
 
 from orchestrator import config
+from orchestrator.llm_roles import get_api_key_for_provider
 
 from .base import ChatResult
 
@@ -61,12 +61,11 @@ def chat(
     think: bool | None = None,
 ) -> ChatResult:
     del think
-    key = (
-        os.environ.get("GOOGLE_API_KEY", "").strip()
-        or os.environ.get("GEMINI_API_KEY", "").strip()
-    )
+    key = get_api_key_for_provider("google")
     if not key:
-        raise RuntimeError("GOOGLE_API_KEY or GEMINI_API_KEY is not set")
+        raise RuntimeError(
+            "Google/Gemini API key missing: set [llm.api_keys] google=… or GOOGLE_API_KEY"
+        )
     m = (model or config.MODEL or _DEFAULT_MODEL).strip()
     if m.startswith("models/"):
         m = m[len("models/") :]
@@ -95,9 +94,7 @@ def chat(
 
 
 def check() -> bool:
-    if not (
-        os.environ.get("GOOGLE_API_KEY", "").strip() or os.environ.get("GEMINI_API_KEY", "").strip()
-    ):
-        log.warning("GOOGLE_API_KEY / GEMINI_API_KEY not set — cannot use Gemini provider")
+    if not get_api_key_for_provider("google"):
+        log.warning("Google/Gemini API key missing — cannot use Gemini provider")
         return False
     return True

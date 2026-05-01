@@ -9,6 +9,7 @@ from typing import Any
 import requests
 
 from orchestrator import config
+from orchestrator.llm_roles import get_api_key_for_provider
 
 from .base import ChatResult
 
@@ -40,9 +41,9 @@ def chat(
     think: bool | None = None,
 ) -> ChatResult:
     del think  # not used for OpenAI
-    key = os.environ.get("OPENAI_API_KEY", "").strip()
+    key = get_api_key_for_provider("openai")
     if not key:
-        raise RuntimeError("OPENAI_API_KEY is not set")
+        raise RuntimeError("OpenAI API key missing: set [llm.api_keys] openai=… or OPENAI_API_KEY")
     base = os.environ.get("OPENAI_API_BASE", "https://api.openai.com/v1").rstrip("/")
     m = (model or config.MODEL or _DEFAULT_MODEL).strip()
     url = f"{base}/chat/completions"
@@ -75,7 +76,7 @@ def chat(
 
 
 def check() -> bool:
-    if not os.environ.get("OPENAI_API_KEY", "").strip():
-        log.warning("OPENAI_API_KEY not set — cannot use OpenAI / GPT provider")
+    if not get_api_key_for_provider("openai"):
+        log.warning("OpenAI API key missing — cannot use GPT provider (TOML or OPENAI_API_KEY)")
         return False
     return True

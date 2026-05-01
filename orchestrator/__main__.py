@@ -364,6 +364,7 @@ def _implement_via_planner_ask(task: dict, plan: dict) -> dict:
             branch=f"task/{task['id']}",
             task_id=task["id"],
             tag="ask",
+            role="ask",
         )
     else:
         ask_system = ASK_SYSTEM + (
@@ -374,7 +375,7 @@ def _implement_via_planner_ask(task: dict, plan: dict) -> dict:
             {"role": "system", "content": ask_system},
             {"role": "user", "content": user_msg},
         ]
-        raw = ollama_chat_json(messages, temperature=0.1, tag="ask")
+        raw = ollama_chat_json(messages, temperature=0.1, tag="ask", role="ask")
 
     if not raw or not isinstance(raw, dict):
         log.error("Planner Q&A flow: no parseable JSON result")
@@ -581,10 +582,15 @@ def implement(task: dict) -> dict:
     if config.AGENT_TOOLS_ENABLED:
         branch = f"task/{task['id']}"
         result = run_agent_loop(
-            messages, work_dir=config.WORK_DIR, branch=branch, task_id=task["id"], tag="implement"
+            messages,
+            work_dir=config.WORK_DIR,
+            branch=branch,
+            task_id=task["id"],
+            tag="implement",
+            role="implement",
         )
     else:
-        result = ollama_chat_json(messages, tag="implement")
+        result = ollama_chat_json(messages, tag="implement", role="implement")
     if not result:
         log.info("Implementation returned no result — skipping cycle")
         return {"new_files": [], "edits": [], "summary": "parse error", "notes": ""}
@@ -680,7 +686,7 @@ def apply_fixes(
         len(repo_map), len(files_text), len(review_text), total_chars // 4,
     )
 
-    result = ollama_chat_json(messages, temperature=0.15, tag="fix")
+    result = ollama_chat_json(messages, temperature=0.15, tag="fix", role="fix")
     if not result:
         log.warning("Fix response did not parse — skipping")
         return {"new_files": [], "edits": [], "summary": "parse error"}
@@ -765,7 +771,7 @@ def apply_tool_fixes(
         len(failures), len(ordered), len(mentioned), total_chars // 4,
     )
 
-    result = ollama_chat_json(messages, temperature=0.1, tag="tool-fix")
+    result = ollama_chat_json(messages, temperature=0.1, tag="tool-fix", role="tool_fix")
     if not result:
         log.warning(
             "Tool fix response did not parse — no changes "
@@ -842,6 +848,7 @@ def run_ask_qa(tasks: list[dict]) -> None:
             branch=branch,
             task_id=task["id"],
             tag="ask",
+            role="ask",
         )
         if not result or not isinstance(result, dict):
             log.error("Ask mode: no parseable result for task %s", task["id"])
@@ -1321,12 +1328,6 @@ def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
     )
     config.GITHUB_ISSUE_STATE = cli_cfg.issue_state or gh_cfg.get("issue_state", "open")
     config.MODEL = cli_cfg.model
-    llm_cfg = cfg.get("llm", {})
-    env_provider = os.environ.get("LLM_PROVIDER", "").strip()
-    config.LLM_PROVIDER = (
-        str(llm_cfg.get("provider", env_provider or config.LLM_PROVIDER)).strip().lower()
-        or config.DEFAULT_LLM_PROVIDER
-    )
     config.MAX_CYCLES = cli_cfg.max_cycles
     config.THRESHOLD = cli_cfg.threshold
     pr_base = cli_cfg.pr_base or gh_cfg.get("pr_base") or None
@@ -1353,6 +1354,12 @@ def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
     config.GH_ENABLED = not cli_cfg.no_gh
     config.PLAN_MODEL = cli_cfg.plan_model or cfg.get("models", {}).get("plan", "")
     config.EMBED_MODEL = cfg.get("models", {}).get("embed", config.EMBED_MODEL)
+    from .llm_roles import apply_llm_config_section
+
+    apply_llm_config_section(
+        cfg.get("llm") or {},
+        env_provider=os.environ.get("LLM_PROVIDER", "").strip(),
+    )
     agent_cfg = cfg.get("agent", {})
     config.AGENT_TOOLS_ENABLED = cli_cfg.agent_tools
     if "tools_enabled" in agent_cfg:
@@ -1408,7 +1415,10 @@ def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
         sys.exit(1)
 
     if not cli_cfg.no_check and not check_llm():
-        log.error("Start Ollama first:  ollama serve")
+        log.error(
+            "LLM preflight failed for provider %r — fix credentials or reachability (see logs)",
+            config.LLM_PROVIDER,
+        )
         sys.exit(1)
 
     ensure_git_repo()

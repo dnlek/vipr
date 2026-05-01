@@ -10,6 +10,7 @@ from typing import Any
 from . import config
 from . import progress as _progress
 from .llm_parsing import _log_thinking, extract_json, preview_unparsed_response
+from .llm_roles import resolve_effective_llm
 from .providers import resolve_provider_module
 
 log = logging.getLogger(__name__)
@@ -41,17 +42,20 @@ def ollama_chat(
     model: str | None = None,
     tag: str = "",
     think: bool | None = False,
+    role: str | None = None,
 ) -> str:
     """
     Run a chat completion on the configured LLM provider (not only Ollama).
 
-    Name is historical; see ``config.LLM_PROVIDER`` and ``[llm]`` in ``.vipr.toml``.
+    Name is historical; see ``config.LLM_PROVIDER``, ``[llm]`` in ``.vipr.toml``, and
+    ``role`` for per-phase overrides (planner, implement, review, …).
     """
-    mod = resolve_provider_module()
-    effective_model = model or config.MODEL
+    provider_id, effective_model = resolve_effective_llm(role, model)
+    mod = resolve_provider_module(provider_id)
     total_chars = sum(len(m.get("content", "")) for m in messages)
     log.debug(
-        "llm_chat(%s) → %d message(s) | ~%d tok | temp=%.2f | max_tokens=%d | model=%s",
+        "llm_chat(%s/%s) → %d message(s) | ~%d tok | temp=%.2f | max_tokens=%d | model=%s",
+        provider_id,
         getattr(mod, "__name__", "provider"),
         len(messages),
         total_chars // 4,
@@ -69,7 +73,7 @@ def ollama_chat(
                 messages,
                 temperature=temperature,
                 max_tokens=max_tokens,
-                model=model,
+                model=effective_model,
                 think=think,
             )
         except BaseException as exc:
@@ -117,9 +121,16 @@ def ollama_chat_json(
     max_tokens: int = 8192,
     tag: str = "llm",
     model: str | None = None,
+    role: str | None = None,
 ) -> Any:
     raw = ollama_chat(
-        messages, temperature, max_tokens=max_tokens, model=model, tag=tag, think=False
+        messages,
+        temperature,
+        max_tokens=max_tokens,
+        model=model,
+        tag=tag,
+        think=False,
+        role=role,
     )
     _log_thinking(raw, tag)
     result = extract_json(raw)
@@ -139,6 +150,7 @@ def ollama_chat_json(
         model=model,
         tag=tag,
         think=False,
+        role=role,
     )
     _log_thinking(raw2, tag)
     result2 = extract_json(raw2)

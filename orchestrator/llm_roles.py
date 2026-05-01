@@ -1,0 +1,147 @@
+"""Per-role LLM provider/model resolution and loading ``[llm]`` from merged TOML."""
+
+from __future__ import annotations
+
+import logging
+import os
+from typing import Any
+
+from orchestrator import config
+
+from .providers import normalize_llm_provider_id, resolve_provider_name
+
+log = logging.getLogger(__name__)
+
+# Canonical role keys (TOML may use "executor" as alias for implement)
+ROLE_ALIASES: dict[str, str] = {
+    "executor": "implement",
+    "implementation": "implement",
+    "tool-fix": "tool_fix",
+    "toolfix": "tool_fix",
+}
+
+def normalize_role(role: str | None) -> str | None:
+    if not role:
+        return None
+    r = str(role).strip().lower()
+    return ROLE_ALIASES.get(r, r)
+
+
+def _normalize_roles_table(raw: dict[str, Any]) -> dict[str, dict[str, str]]:
+    out: dict[str, dict[str, str]] = {}
+    if not isinstance(raw, dict):
+        return out
+    for key, val in raw.items():
+        rk = normalize_role(str(key))
+        if not rk or not isinstance(val, dict):
+            continue
+        entry: dict[str, str] = {}
+        p = val.get("provider")
+        if p is not None and str(p).strip():
+            entry["provider"] = str(p).strip().lower()
+        m = val.get("model")
+        if m is not None and str(m).strip():
+            entry["model"] = str(m).strip()
+        if entry:
+            out[rk] = entry
+    return out
+
+
+def apply_llm_config_section(llm_cfg: dict[str, Any] | None, *, env_provider: str = "") -> None:
+    """
+    Apply ``[llm]`` from merged config (user + repo TOML).
+
+    Sets ``config.LLM_PROVIDER``, ``config.LLM_API_KEYS``, ``config.LLM_ROLE_OVERRIDES``.
+    """
+    if not isinstance(llm_cfg, dict):
+        llm_cfg = {}
+    prov = str(llm_cfg.get("provider", env_provider or config.LLM_PROVIDER)).strip().lower()
+    config.LLM_PROVIDER = prov or config.DEFAULT_LLM_PROVIDER
+
+    api = llm_cfg.get("api_keys")
+    if isinstance(api, dict):
+        merged = dict(config.LLM_API_KEYS)
+        for k, v in api.items():
+            if v is None:
+                continue
+            ks = str(k).strip().lower()
+            vs = str(v).strip()
+            if ks and vs:
+                merged[ks] = vs
+        # Allow gemini as alias key for google API key
+        if "gemini" in merged and "google" not in merged:
+            merged["google"] = merged["gemini"]
+        config.LLM_API_KEYS = merged
+    roles = llm_cfg.get("roles")
+    if isinstance(roles, dict):
+        config.LLM_ROLE_OVERRIDES = _normalize_roles_table(roles)
+
+    if config.LLM_ROLE_OVERRIDES:
+        parts = []
+        for k, v in sorted(config.LLM_ROLE_OVERRIDES.items()):
+            inner = ",".join(f"{ik}={v.get(ik)}" for ik in ("provider", "model") if v.get(ik))
+            parts.append(f"{k}({inner})" if inner else k)
+        log.info("LLM role overrides: %s", "; ".join(parts))
+
+
+def resolve_effective_llm(
+    role: str | None,
+    explicit_model: str | None,
+) -> tuple[str, str]:
+    """
+    Return ``(provider_id, model)`` for one LLM call.
+
+    Precedence for **model**: non-empty ``explicit_model`` → role's ``[llm.roles.*].model`` →
+    ``PLAN_MODEL`` (when role is planner) → ``config.MODEL``.
+
+    Precedence for **provider**: role's ``[llm.roles.*].provider`` → ``config.LLM_PROVIDER``.
+    """
+    role_key = normalize_role(role)
+    override: dict[str, str] = {}
+    if role_key and role_key in (config.LLM_ROLE_OVERRIDES or {}):
+        override = dict(config.LLM_ROLE_OVERRIDES[role_key])
+
+    raw_prov = (override.get("provider") or "").strip()
+    if raw_prov:
+        provider = resolve_provider_name(raw_prov)
+    else:
+        provider = resolve_provider_name(None)
+
+    em = (explicit_model or "").strip() or None
+    if em:
+        model_out = em
+    else:
+        rm = (override.get("model") or "").strip() or None
+        if rm:
+            model_out = rm
+        elif role_key == "planner" and (config.PLAN_MODEL or "").strip():
+            model_out = (config.PLAN_MODEL or "").strip()
+        else:
+            model_out = (config.MODEL or "").strip() or config.DEFAULT_MODEL
+    return provider, model_out
+
+
+# Env vars tried after TOML [llm.api_keys] for each canonical provider id
+_PROVIDER_ENV_KEYS: dict[str, tuple[str, ...]] = {
+    "openai": ("OPENAI_API_KEY",),
+    "anthropic": ("ANTHROPIC_API_KEY",),
+    "google": ("GOOGLE_API_KEY", "GEMINI_API_KEY", "GOOGLE_AI_API_KEY"),
+    "ollama": (),
+}
+
+
+def get_api_key_for_provider(provider_id: str) -> str:
+    """API key from TOML ``[llm.api_keys]`` first, then standard environment variables."""
+    pid = normalize_llm_provider_id(provider_id)
+    keys = getattr(config, "LLM_API_KEYS", None) or {}
+    for lookup in (pid, "gemini" if pid == "google" else ""):
+        if not lookup:
+            continue
+        v = (keys.get(lookup) or "").strip()
+        if v:
+            return v
+    for env in _PROVIDER_ENV_KEYS.get(pid, ()):
+        v = os.environ.get(env, "").strip()
+        if v:
+            return v
+    return ""
