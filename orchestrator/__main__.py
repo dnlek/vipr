@@ -405,7 +405,10 @@ def apply_tool_fixes(task: dict, failures: list[dict]) -> dict:
 
     result = ollama_chat_json(messages, temperature=0.1, tag="tool-fix")
     if not result:
-        log.warning("Tool fix response did not parse — no changes")
+        log.warning(
+            "Tool fix response did not parse — no changes "
+            "(see preceding [tool-fix] unparsed raw logs from the LLM layer)",
+        )
         return {"new_files": [], "edits": [], "summary": "parse error"}
     if "files" in result and "new_files" not in result and "edits" not in result:
         result["new_files"] = result.pop("files")
@@ -535,6 +538,14 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
                 len(failures), attempt, config.MAX_TOOL_FIX_ATTEMPTS,
                 [f["name"] for f in failures],
             )
+            for f in failures:
+                log.warning(
+                    "Failure output — %s (exit %s)\nstdout:\n%s\nstderr:\n%s",
+                    f.get("name", "?"),
+                    f.get("exit_code"),
+                    f.get("stdout") or "(empty)",
+                    f.get("stderr") or "(empty)",
+                )
             fix = apply_tool_fixes(task, failures)
             fix_new = filter_gitignored(fix.get("new_files", []))
             fix_edits = split_large_edits(fix.get("edits", []), config.WORK_DIR, config.MAX_EDIT_SEARCH_LINES)

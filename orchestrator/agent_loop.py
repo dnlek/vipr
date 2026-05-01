@@ -13,7 +13,7 @@ from typing import Any
 
 from . import config
 from . import progress as _progress
-from .llm import _log_thinking, extract_json, ollama_chat
+from .llm import _log_thinking, extract_json, ollama_chat, preview_unparsed_response
 from .tools import execute_tool
 
 log = logging.getLogger(__name__)
@@ -48,7 +48,11 @@ def run_agent_loop(
         parsed = extract_json(raw)
 
         if parsed is None:
-            log.info("  [%s] no JSON in response — asking for valid JSON", tag)
+            log.warning(
+                "  [%s] no JSON in response — asking for valid JSON\npreview:\n%s",
+                tag,
+                preview_unparsed_response(raw or "", max_chars=2500),
+            )
             history.append({"role": "assistant", "content": raw or ""})
             history.append({
                 "role": "user",

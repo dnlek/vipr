@@ -1,17 +1,17 @@
 import json
 import logging
-import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from . import config
 from .executor import run_tools
 from .llm import (
+    _log_thinking,
+    _parse_plain_review,
     classify_diff,
     doc_retrieve,
     extract_json,
     ollama_chat,
-    _log_thinking,
-    _parse_plain_review,
+    preview_unparsed_response,
 )
 from .screenshots import run_playwright_screenshots
 
@@ -103,7 +103,7 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) 
 
     if config.AGENT_TOOLS_ENABLED:
         from .agent_loop import run_agent_loop
-        from .tools import build_tools_prompt, REVIEW_TOOLS
+        from .tools import REVIEW_TOOLS, build_tools_prompt
         review_system = (
             system
             + "\n\nUse tools to look up specific code before writing your review.\n\n"
@@ -129,10 +129,10 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) 
         result = extract_json(raw or "")
 
         if result is None and raw and raw.strip():
-            snippet = re.sub(r"", "", raw).strip()[:300].replace("\n", " ")
             log.warning(
-                "Review [%s] did not parse as JSON — retrying\n  snippet: %r",
-                perspective["name"], snippet,
+                "Review [%s] did not parse as JSON — retrying\npreview:\n%s",
+                perspective["name"],
+                preview_unparsed_response(raw, max_chars=2500),
             )
             retry_messages = [
                 *messages,
@@ -145,10 +145,10 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) 
 
             if result is None:
                 best_raw = raw2 if (raw2 and raw2.strip()) else raw
-                snippet2 = re.sub(r"", "", best_raw).strip()[:300].replace("\n", " ")
                 log.warning(
-                    "Review [%s] parse failed after retry — extracting from plain text\n  snippet: %r",
-                    perspective["name"], snippet2,
+                    "Review [%s] parse failed after retry — extracting from plain text\npreview:\n%s",
+                    perspective["name"],
+                    preview_unparsed_response(best_raw, max_chars=2500),
                 )
                 result = _parse_plain_review(best_raw, perspective)
 

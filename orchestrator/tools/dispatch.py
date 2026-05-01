@@ -24,6 +24,10 @@ def execute_tool(name: str, args: dict, work_dir: Path, branch: str = "", task_i
         log.warning("  [tool] %s raised: %s", name, e)
         result = f"Error: {e}"
     log.info("  [tool] %s → %d chars", name, len(result))
+    tests_ok = result.startswith("tests ok") or result.startswith("No test tools configured")
+    linter_ok = result.startswith("linter ok") or result.startswith("No linter tools configured")
+    if (name == "run_tests" and not tests_ok) or (name == "run_linter" and not linter_ok):
+        log.warning("  [tool] %s output (failures / summary):\n%s", name, result)
     return result
 
 

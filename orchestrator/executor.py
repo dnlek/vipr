@@ -59,6 +59,18 @@ def run_tools(
         for future in concurrent.futures.as_completed(futures):
             results.append(future.result())
 
+    for r in results:
+        if r.get("exit_code", 0) != 0:
+            log.warning(
+                "run_tools: %r failed (exit %s)\nstdout:\n%s\nstderr:\n%s",
+                r.get("name", "?"),
+                r.get("exit_code"),
+                r.get("stdout") or "(empty)",
+                r.get("stderr") or "(empty)",
+            )
+        else:
+            log.info("run_tools: %r OK (exit 0)", r.get("name", "?"))
+
     return results
 
 

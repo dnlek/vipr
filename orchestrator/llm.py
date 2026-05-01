@@ -133,6 +133,23 @@ def _log_thinking(raw: str, tag: str) -> None:
         log.info("  [%s] thinking (%d lines):\n%s%s", tag, total, preview, suffix)
 
 
+def preview_unparsed_response(raw: str, max_chars: int = 6000) -> str:
+    """Strip thinking blocks and truncate for logs when model output is not valid JSON."""
+    if not raw:
+        return "(empty response)"
+    text = re.sub(r"<think>[\s\S]*?</think>", "", raw).strip()
+    if not text:
+        return "(empty after stripping thinking blocks)"
+    if len(text) <= max_chars:
+        return text
+    half = max_chars // 2
+    return (
+        text[:half]
+        + f"\n... [{len(text)} chars total, log truncated] ...\n"
+        + text[-half:]
+    )
+
+
 def extract_json(raw: str) -> dict | None:
     if not raw:
         return None
@@ -167,6 +184,7 @@ def ollama_chat_json(
     if result is not None:
         return result
     log.warning("[%s] response did not parse as JSON — retrying with strict reminder", tag)
+    log.warning("[%s] unparsed raw (preview):\n%s", tag, preview_unparsed_response(raw))
     retry_messages = [
         *messages,
         {"role": "assistant", "content": raw},
@@ -174,7 +192,12 @@ def ollama_chat_json(
     ]
     raw2 = ollama_chat(retry_messages, temperature=0.0, max_tokens=max_tokens, model=model, tag=tag)
     _log_thinking(raw2, tag)
-    return extract_json(raw2)
+    result2 = extract_json(raw2)
+    if result2 is not None:
+        return result2
+    log.warning("[%s] JSON parse failed again after retry", tag)
+    log.warning("[%s] second unparsed raw (preview):\n%s", tag, preview_unparsed_response(raw2))
+    return None
 
 
 def _parse_plain_review(raw: str, perspective: dict) -> dict:
