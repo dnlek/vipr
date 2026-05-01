@@ -35,7 +35,6 @@ PLAN_TOOLS = [
     "get_function",
     "search_repo",
     "search_file",
-    "move_path",
 ]
 # Read-heavy tools for `lopr ask` / Q&A (no tests/linter/run_command)
 ASK_TOOLS = [
