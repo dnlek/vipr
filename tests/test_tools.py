@@ -9,13 +9,15 @@ from orchestrator.tools import (
     PLAN_TOOLS,
     REVIEW_TOOLS,
     TOOL_REGISTRY,
-    build_tools_prompt,
-    execute_tool,
+    _agent_summarize_linter_results,
+    _agent_summarize_test_results,
     _tool_get_code,
     _tool_get_function,
     _tool_get_lines,
     _tool_run_command,
     _tool_search_file,
+    build_tools_prompt,
+    execute_tool,
 )
 
 
@@ -229,6 +231,58 @@ class TestBuildToolsPrompt(unittest.TestCase):
         prompt = build_tools_prompt(REVIEW_TOOLS)
         assert "run_command" not in prompt
         assert "run_tests" not in prompt
+
+
+class TestAgentToolRunSummaries(unittest.TestCase):
+    def test_tests_all_pass(self):
+        out = _agent_summarize_test_results(
+            [{"name": "pytest", "exit_code": 0, "stdout": "...", "stderr": ""}]
+        )
+        assert out == "tests ok"
+
+    def test_tests_pytest_failures_truncated(self):
+        log = """\
+=========================== short test summary info ============================
+FAILED tests/a.py::test_one - AssertionError: not equal
+FAILED tests/b.py::test_two - ValueError: bad
+FAILED tests/c.py::test_three - RuntimeError: x
+FAILED tests/d.py::test_four - RuntimeError: y
+"""
+        out = _agent_summarize_test_results(
+            [{"name": "pytest", "exit_code": 1, "stdout": log, "stderr": ""}]
+        )
+        assert out.startswith("Tests not ok. Failed ")
+        assert "and 2 other test(s)" in out
+        assert "tests/a.py::test_one" in out
+
+    def test_tests_pytest_includes_trace_line(self):
+        log = """\
+=========================== short test summary info ============================
+FAILED tests/a.py::test_one - AssertionError: boom
+
+tests/a.py:42: in test_one
+    assert False
+"""
+        out = _agent_summarize_test_results(
+            [{"name": "pytest", "exit_code": 1, "stdout": log, "stderr": ""}]
+        )
+        assert "tests/a.py::test_one:42" in out
+
+    def test_linter_all_pass(self):
+        out = _agent_summarize_linter_results(
+            [{"name": "ruff", "exit_code": 0, "stdout": "", "stderr": ""}]
+        )
+        assert out == "linter ok"
+
+    def test_linter_ruff_many_issues(self):
+        lines = [f"src/x.py:{i}:1: E501 Message {i} is too long here" for i in range(1, 16)]
+        log = "\n".join(lines)
+        out = _agent_summarize_linter_results(
+            [{"name": "ruff", "exit_code": 1, "stdout": log, "stderr": ""}]
+        )
+        assert "15 issue(s)" in out
+        assert "showing 10" in out or "10 (top" in out
+        assert out.count("src/x.py:") == 10
 
 
 class TestAgentLoop(unittest.TestCase):

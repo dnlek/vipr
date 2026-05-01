@@ -19,6 +19,12 @@ _MAX_FILE_CHARS = 8000
 _MAX_SEARCH_RESULTS = 30
 _MAX_CMD_CHARS = 3000
 
+# Agent tool output: keep run_tests / run_linter feedback short for the LLM context
+_AGENT_TEST_FAILURES_TO_SHOW = 2
+_AGENT_LINTER_ISSUES_TO_SHOW = 10
+_AGENT_TEST_MSG_CHARS = 100
+_AGENT_LINTER_MSG_CHARS = 90
+
 # Tool subsets exposed to each pipeline phase
 PLAN_TOOLS = ["get_code", "get_function", "search_repo", "search_file"]
 IMPLEMENT_TOOLS = [
@@ -155,7 +161,7 @@ def _tool_run_tests(args: dict, work_dir: Path, branch: str, task_id: str) -> st
         tools = config.CYCLE_TOOLS  # fallback: run all if none tagged
     if not tools:
         return "No test tools configured in [cycle].tools"
-    return _format_tool_results(run_tools(tools, work_dir, branch, task_id))
+    return _agent_summarize_test_results(run_tools(tools, work_dir, branch, task_id))
 
 
 def _tool_run_linter(args: dict, work_dir: Path, branch: str, task_id: str) -> str:
@@ -164,19 +170,178 @@ def _tool_run_linter(args: dict, work_dir: Path, branch: str, task_id: str) -> s
         tools = config.CYCLE_TOOLS  # fallback: run all if none tagged
     if not tools:
         return "No linter tools configured in [cycle].tools"
-    return _format_tool_results(run_tools(tools, work_dir, branch, task_id))
+    return _agent_summarize_linter_results(run_tools(tools, work_dir, branch, task_id))
 
 
-def _format_tool_results(results: list[dict]) -> str:
+def _agent_combined_run_output(r: dict) -> str:
     parts = []
-    for r in results:
-        icon = "✅" if r["exit_code"] == 0 else "❌"
-        parts.append(f"{icon} {r['name']} (exit {r['exit_code']})")
-        if r["stdout"]:
-            parts.append(f"```\n{r['stdout']}\n```")
-        if r["stderr"]:
-            parts.append(f"```stderr\n{r['stderr']}\n```")
+    if r.get("stdout"):
+        parts.append(r["stdout"])
+    if r.get("stderr"):
+        parts.append(r["stderr"])
     return "\n".join(parts)
+
+
+def _agent_truncate_msg(msg: str, max_len: int) -> str:
+    one = " ".join(msg.split())
+    if len(one) <= max_len:
+        return one
+    return one[: max_len - 3] + "..."
+
+
+def _agent_first_py_trace_line(
+    text: str, start_idx: int, window: int = 2000
+) -> tuple[str | None, str | None]:
+    """First `path.py:lineno:` style line after a failure (pytest traceback)."""
+    chunk = text[start_idx : start_idx + window]
+    m = re.search(
+        r"^([^\s<>\"']+\.(?:py|pyi|pyx)):(\d+):",
+        chunk,
+        re.MULTILINE,
+    )
+    if m:
+        return m.group(1), m.group(2)
+    return None, None
+
+
+def _agent_parse_test_failures(text: str) -> tuple[list[str], int]:
+    """
+    Parse test output into short human-readable failure lines and a total count.
+
+    Recognises pytest short-summary (FAILED/ERROR), Jest (FAIL lines), and a
+    small unittest hook. Falls back to one excerpt line if nothing matches.
+    """
+    entries: list[str] = []
+    seen_loc: set[str] = set()
+
+    for m in re.finditer(r"^(FAILED|ERROR)\s+(\S+)\s*-\s*(.+)$", text, re.MULTILINE):
+        loc = m.group(2).strip()
+        msg = _agent_truncate_msg(m.group(3).strip(), _AGENT_TEST_MSG_CHARS)
+        if loc in seen_loc:
+            continue
+        seen_loc.add(loc)
+        _fpath, lineno = _agent_first_py_trace_line(text, m.end())
+        if lineno and (loc.endswith(".py") or "::" in loc):
+            disp = f"{loc}:{lineno} ({msg})"
+        else:
+            disp = f"{loc} ({msg})"
+        entries.append(disp)
+
+    total_py = len(re.findall(r"^FAILED\s+\S+", text, re.MULTILINE)) + len(
+        re.findall(r"^ERROR\s+\S+", text, re.MULTILINE)
+    )
+
+    if not entries:
+        for m in re.finditer(r"^FAIL\s+(\S+)\s*$", text, re.MULTILINE):
+            path = m.group(1).strip()
+            if path not in seen_loc:
+                seen_loc.add(path)
+                entries.append(f"{path} (see test output for details)")
+
+    if not entries:
+        for m in re.finditer(r"^(FAIL|ERROR):\s*(.+)$", text, re.MULTILINE):
+            line = _agent_truncate_msg(f"{m.group(1)}: {m.group(2)}", 120)
+            key = line[:80]
+            if key not in seen_loc:
+                seen_loc.add(key)
+                entries.append(line)
+
+    if not entries:
+        blob = " ".join(text.split())
+        if blob:
+            entries.append(_agent_truncate_msg(blob, 160))
+        return (entries, max(1, len(entries)))
+
+    total = total_py if total_py > 0 else len(entries)
+    return (entries, max(total, len(entries)))
+
+
+def _agent_summarize_test_results(results: list[dict]) -> str:
+    if not results:
+        return "tests ok"
+    if all(r.get("exit_code", -1) == 0 for r in results):
+        return "tests ok"
+
+    failing = [r for r in results if r.get("exit_code", -1) != 0]
+    merged = "\n\n".join(
+        f"--- {r['name']} (exit {r['exit_code']}) ---\n{_agent_combined_run_output(r)}"
+        for r in failing
+    )
+
+    hard_fail = [r for r in failing if r.get("exit_code") == -1]
+    if hard_fail and not merged.strip():
+        names = ", ".join(r["name"] for r in hard_fail)
+        return f"Tests not ok. Tool(s) timed out or crashed: {names}."
+
+    shown, total = _agent_parse_test_failures(merged)
+    head = shown[:_AGENT_TEST_FAILURES_TO_SHOW]
+    rest = max(0, total - len(head))
+    body = ", ".join(head)
+    if rest > 0:
+        body += f" and {rest} other test(s)"
+    return f"Tests not ok. Failed {body}."
+
+
+# Ruff / mypy-ish: path:line:col: code message  OR  path:line: message
+_RE_LINTER_DIAG = re.compile(
+    r"^([^\s:]+\.(?:py|pyi|js|cjs|mjs|ts|tsx|jsx|vue|rs|go|java|kt|md)):(\d+)(?::(\d+))?:\s*(.+)$",
+    re.MULTILINE,
+)
+
+
+def _agent_parse_linter_issues(text: str) -> tuple[list[str], int]:
+    raw: list[tuple[str, str, str]] = []
+    for m in _RE_LINTER_DIAG.finditer(text):
+        path, line, _col, rest = m.group(1), m.group(2), m.group(3), m.group(4)
+        rest = rest.strip()
+        msg = _agent_truncate_msg(rest, _AGENT_LINTER_MSG_CHARS)
+        raw.append((path, line, msg))
+
+    if not raw:
+        current = ""
+        for line in text.splitlines():
+            fm = re.match(r"^(/[^\s:]+\.(?:js|ts|tsx|jsx|cjs|mjs))\s*$", line.strip())
+            if fm:
+                current = fm.group(1)
+                continue
+            em = re.match(r"^\s*(\d+):(\d+)\s+(error|warning)\s+(.+)$", line)
+            if em and current:
+                msg = _agent_truncate_msg(em.group(4).strip(), _AGENT_LINTER_MSG_CHARS)
+                raw.append((current, em.group(1), msg))
+
+    if not raw:
+        return ([], 0)
+
+    lines_out = [f"{p}:{ln} → {msg}" for p, ln, msg in raw[:_AGENT_LINTER_ISSUES_TO_SHOW]]
+    total = len(raw)
+    return (lines_out, total)
+
+
+def _agent_summarize_linter_results(results: list[dict]) -> str:
+    if not results:
+        return "linter ok"
+    if all(r.get("exit_code", -1) == 0 for r in results):
+        return "linter ok"
+
+    failing = [r for r in results if r.get("exit_code", -1) != 0]
+    merged = "\n\n".join(
+        f"--- {r['name']} (exit {r['exit_code']}) ---\n{_agent_combined_run_output(r)}"
+        for r in failing
+    )
+
+    lines, total = _agent_parse_linter_issues(merged)
+    if total == 0:
+        excerpt = _agent_truncate_msg(merged.replace("\n", " "), 220)
+        return f"Linter not ok (no structured diagnostics). Excerpt: {excerpt}"
+
+    shown = len(lines)
+    if total <= shown:
+        return f"Linter not ok. {total} issue(s):\n" + "\n".join(lines)
+    more = total - shown
+    return (
+        f"Linter not ok. {total} issue(s), showing {shown} (top {shown}; {more} more):\n"
+        + "\n".join(lines)
+    )
 
 
 # ── Registry ──────────────────────────────────────────────────────────────────
@@ -213,12 +378,18 @@ TOOL_REGISTRY: dict[str, dict] = {
         "handler": _tool_run_command,
     },
     "run_tests": {
-        "description": "Run the configured test suite and return results",
+        "description": (
+            "Run configured [cycle].tools tests; returns a short summary "
+            "(e.g. 'tests ok' or a few failures + count of the rest)"
+        ),
         "params": {},
         "handler": _tool_run_tests,
     },
     "run_linter": {
-        "description": "Run the configured linter and return results",
+        "description": (
+            "Run configured [cycle].tools linters; returns a short summary "
+            "(e.g. 'linter ok' or up to 10 issues + total count)"
+        ),
         "params": {},
         "handler": _tool_run_linter,
     },
