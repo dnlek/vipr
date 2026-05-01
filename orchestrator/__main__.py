@@ -16,7 +16,6 @@ from .config import load_config_file
 from .editor import apply_edits, retry_edits_with_llm, split_large_edits
 from .executor import (
     _run,
-    check_python_syntax,
     commit_all,
     create_task_branch,
     ensure_git_repo,
@@ -30,6 +29,7 @@ from .executor import (
     squash_branch_commits,
     write_files,
 )
+from .syntax_check import SOURCE_SYNTAX_SUFFIXES, check_syntax
 from .github import (
     detect_github_owner_repo,
     fetch_github_issues,
@@ -647,16 +647,22 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
         current_files = merge_files(current_files, raw_new_files + _refresh_edits(split_edits))
 
         # ── Syntax validation + cycle tools + fix loop ───────────────────────
-        # Track all .py paths written this cycle; grows if the fix loop adds more.
+        # All .py paths written this cycle (lint / tool-fix scope); grows if the fix loop adds more.
         validated_py: list[str] = (
             [f["path"] for f in raw_new_files if f["path"].endswith(".py")]
             + [e["path"] for e in split_edits if e["path"].endswith(".py")]
+        )
+        syntax_paths: list[str] = list(
+            dict.fromkeys(
+                [f["path"] for f in raw_new_files if f["path"].endswith(SOURCE_SYNTAX_SUFFIXES)]
+                + [e["path"] for e in split_edits if e["path"].endswith(SOURCE_SYNTAX_SUFFIXES)]
+            )
         )
         cycle_tool_results: list[dict] = []
 
         def _collect_failures() -> list[dict]:
             nonlocal cycle_tool_results
-            syntax = check_python_syntax(validated_py, config.WORK_DIR)
+            syntax = check_syntax(syntax_paths, config.WORK_DIR, config.PROJECT_PROFILE)
             if syntax:
                 log.info(
                     "Syntax check: %d error(s) — %s",
@@ -716,6 +722,12 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
             ):
                 if fp not in validated_py:
                     validated_py.append(fp)
+            for fp in (
+                [f["path"] for f in fix_new if f["path"].endswith(SOURCE_SYNTAX_SUFFIXES)]
+                + [e["path"] for e in fix_edits if e["path"].endswith(SOURCE_SYNTAX_SUFFIXES)]
+            ):
+                if fp not in syntax_paths:
+                    syntax_paths.append(fp)
             failures = _collect_failures()
 
         if failures:

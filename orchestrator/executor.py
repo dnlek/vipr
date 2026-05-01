@@ -1,4 +1,3 @@
-import ast
 import concurrent.futures
 import logging
 import os
@@ -201,30 +200,6 @@ def squash_branch_commits(base_branch: str, message: str) -> str | None:
 def get_diff(base: str) -> str:
     result = git_run(["diff", f"{base}...HEAD"], check=False)
     return result.stdout or "(empty diff)"
-
-
-def check_python_syntax(py_paths: list[str], work_dir: Path) -> list[dict]:
-    failures = []
-    for rel_path in py_paths:
-        if not rel_path.endswith(".py"):
-            continue
-        p = work_dir / rel_path
-        if not p.exists():
-            continue
-        try:
-            ast.parse(p.read_text(encoding="utf-8", errors="replace"), filename=rel_path)
-        except SyntaxError as exc:
-            context = f"  {exc.text.rstrip()}" if exc.text else ""
-            stderr = f"SyntaxError: {exc.msg}\n  --> {rel_path}:{exc.lineno}\n{context}"
-            log.warning("Syntax error in %s line %s: %s", rel_path, exc.lineno, exc.msg)
-            failures.append({
-                "name": "syntax-check",
-                "stdout": "",
-                "stderr": stderr,
-                "exit_code": 1,
-                "status": "finding",
-            })
-    return failures
 
 
 def normalize_repo_rel_path(p: str) -> str:
