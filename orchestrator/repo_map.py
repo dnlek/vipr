@@ -1,3 +1,7 @@
+"""Repo map: tracked Python files sorted by inbound import references."""
+
+from __future__ import annotations
+
 import ast
 import logging
 import subprocess
@@ -14,27 +18,38 @@ def build_repo_map(work_dir: Path) -> str:
     if not py_files:
         return ""
 
-    parts: list[str] = []
-    total_chars = 0
-    omitted = 0
+    py_set = set(py_files)
+    module_to_path = _build_module_index(py_files)
+    ref_counts: dict[str, int] = {p: 0 for p in py_files}
 
     for rel_path in py_files:
-        symbols = _parse_file_symbols(work_dir / rel_path)
-        if not symbols:
-            continue
-        block = rel_path + "\n" + "".join(f"  {s}\n" for s in symbols)
-        if total_chars > 0 and total_chars + len(block) > _MAP_CHAR_LIMIT:
+        for target in _import_targets(rel_path, work_dir, module_to_path, py_set):
+            ref_counts[target] = ref_counts.get(target, 0) + 1
+
+    ordered = sorted(py_files, key=lambda p: (-ref_counts.get(p, 0), p))
+
+    lines: list[str] = []
+    total_chars = 0
+    omitted = 0
+    for rel_path in ordered:
+        sep = 1 if lines else 0
+        if total_chars + sep + len(rel_path) > _MAP_CHAR_LIMIT:
             omitted += 1
             continue
-        parts.append(block)
-        total_chars += len(block)
+        lines.append(rel_path)
+        total_chars += sep + len(rel_path)
 
-    if not parts:
+    if not lines:
         return ""
-    result = "\n".join(parts)
+    body = "\n".join(lines)
     if omitted:
-        result += f"\n... ({omitted} more file(s) omitted)"
-    return f"## Repo Map\n{result}"
+        body += f"\n... ({omitted} more file(s) omitted)"
+    return (
+        "## Repo Map\n"
+        "(Python files, most referenced by other project files first — "
+        "use get_lines, get_function, search_file, or get_code for contents)\n"
+        f"{body}"
+    )
 
 
 def _list_python_files(work_dir: Path) -> list[str]:
@@ -61,47 +76,91 @@ def _not_noise(rel_path: str) -> bool:
     return not any(part in _SKIP_DIRS for part in Path(rel_path).parts)
 
 
-def _parse_file_symbols(path: Path) -> list[str]:
+def _build_module_index(py_files: list[str]) -> dict[str, str]:
+    """Map importable dotted module names to relative paths (last registration wins on collision)."""
+    module_to_path: dict[str, str] = {}
+    for rel in py_files:
+        if rel.endswith("__init__.py"):
+            parts = Path(rel).parent.parts
+            if parts:
+                module_to_path[".".join(parts)] = rel
+        else:
+            mod = ".".join(Path(rel).with_suffix("").parts)
+            module_to_path[mod] = rel
+    return module_to_path
+
+
+def _current_import_package(rel_path: str) -> str:
+    """Package prefix used to resolve relative imports (PEP 328)."""
+    parts = tuple(Path(rel_path).with_suffix("").parts)
+    if rel_path.endswith("__init__.py"):
+        return ".".join(parts)
+    if len(parts) <= 1:
+        return ""
+    return ".".join(parts[:-1])
+
+
+def _import_from_base(rel_path: str, node: ast.ImportFrom) -> str | None:
+    level = node.level
+    module = node.module
+    if level == 0:
+        return module
+    pkg = _current_import_package(rel_path)
+    if not pkg:
+        return None
+    segs = pkg.split(".")
+    up = level - 1
+    if len(segs) < up:
+        return None
+    base = ".".join(segs[:-up]) if up > 0 else pkg
+    if module:
+        return f"{base}.{module}" if base else module
+    return base or None
+
+
+def _resolve_module(name: str, module_to_path: dict[str, str], py_set: set[str]) -> str | None:
+    parts = name.split(".")
+    for i in range(len(parts), 0, -1):
+        cand = ".".join(parts[:i])
+        path = module_to_path.get(cand)
+        if path and path in py_set:
+            return path
+    return None
+
+
+def _import_targets(
+    rel_path: str,
+    work_dir: Path,
+    module_to_path: dict[str, str],
+    py_set: set[str],
+) -> set[str]:
+    path = work_dir / rel_path
     try:
-        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"), filename=str(path))
+        tree = ast.parse(
+            path.read_text(encoding="utf-8", errors="replace"),
+            filename=rel_path,
+        )
     except (SyntaxError, OSError):
-        return ["# parse error"]
+        return set()
 
-    symbols: list[str] = []
-    for node in ast.iter_child_nodes(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            doc = _first_docstring(node)
-            entry = f"def {_format_sig(node)}"
-            symbols.append(entry + f': """{doc}"""' if doc else entry)
-        elif isinstance(node, ast.ClassDef):
-            doc = _first_docstring(node)
-            symbols.append(f"class {node.name}:" + (f' """{doc}"""' if doc else ""))
-            for child in ast.iter_child_nodes(node):
-                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    cdoc = _first_docstring(child)
-                    entry = f"  def {_format_sig(child)}"
-                    symbols.append(entry + f': """{cdoc}"""' if cdoc else entry)
-    return symbols
-
-
-def _format_sig(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
-    try:
-        args = ast.unparse(node.args)
-    except Exception:
-        args = "..."
-    ret = f" -> {ast.unparse(node.returns)}" if node.returns else ""
-    return f"{node.name}({args}){ret}"
-
-
-def _first_docstring(node: ast.AST) -> str:
-    try:
-        first = node.body[0]  # type: ignore[attr-defined]
-        if (
-            isinstance(first, ast.Expr)
-            and isinstance(first.value, ast.Constant)
-            and isinstance(first.value.value, str)
-        ):
-            return first.value.value.splitlines()[0].strip()
-    except (AttributeError, IndexError):
-        pass
-    return ""
+    targets: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                t = _resolve_module(alias.name, module_to_path, py_set)
+                if t:
+                    targets.add(t)
+        elif isinstance(node, ast.ImportFrom):
+            base_mod = _import_from_base(rel_path, node)
+            if base_mod:
+                t = _resolve_module(base_mod, module_to_path, py_set)
+                if t:
+                    targets.add(t)
+                for alias in node.names:
+                    if alias.name == "*":
+                        continue
+                    full = f"{base_mod}.{alias.name}"
+                    t2 = _resolve_module(full, module_to_path, py_set)
+                    if t2:
+                        targets.add(t2)
+    return targets
