@@ -1,4 +1,3 @@
-import argparse
 import json
 import logging
 import os
@@ -7,8 +6,12 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+from lopr.config import OrchestratorCliConfig
+
 from . import config
-from .config import DEFAULT_MAX_CYCLES, DEFAULT_MODEL, DEFAULT_THRESHOLD, load_config_file
+from . import progress as _prog
+from .autodetect import detect_project
+from .config import load_config_file
 from .editor import apply_edits, retry_edits_with_llm, split_large_edits
 from .executor import (
     _run,
@@ -23,8 +26,6 @@ from .executor import (
     squash_branch_commits,
     write_files,
 )
-from .repo_map import build_repo_map
-from .planner import plan_task
 from .github import (
     detect_github_owner_repo,
     fetch_github_issues,
@@ -38,10 +39,10 @@ from .github import (
     gh_push_branch,
     github_configured,
 )
-from .autodetect import detect_project
-from . import progress as _prog
-from .progress import StatusAwareHandler
 from .llm import check_ollama, load_project_docs, ollama_chat_json
+from .planner import plan_task
+from .progress import StatusAwareHandler
+from .repo_map import build_repo_map
 from .reviewer import run_all_reviews
 
 log = logging.getLogger(__name__)
@@ -234,7 +235,7 @@ def implement(task: dict) -> dict:
 
     if config.AGENT_TOOLS_ENABLED:
         from .agent_loop import run_agent_loop
-        from .tools import build_tools_prompt, IMPLEMENT_TOOLS
+        from .tools import IMPLEMENT_TOOLS, build_tools_prompt
         impl_system = (
             IMPL_SYSTEM
             + "\n\nUse tools to fetch additional context before producing edits.\n\n"
@@ -803,138 +804,46 @@ def resume_open_prs(base_branch: str) -> bool:
     return False
 
 
-def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description="Lopr Orchestrator",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Task sources (in priority order):
-  --tasks FILE     load from a JSON file
-  (none)           fetch open issues from GitHub via gh CLI
-
-Git/gh aliases:
-  --git-cmd git.dnl_key   use a non-standard git binary
-  --gh-cmd  gh.dnl        use a non-standard gh binary
-
-Per-project config (.orchestrator.toml in work-dir or tasks-file dir):
-  [commands]
-  git = "git.dnl_key"
-  gh  = "gh.dnl"
-  [github]
-  owner         = "myorg"
-  repo          = "myrepo"
-  issue_labels  = ["ai-task"]
-  issue_state   = "open"
-
-Scoring: each reviewer gives 0-10 (0=no issues, 10=critical).
-PR approved when mean per-reviewer score <= --threshold (default 3.0).
-        """,
-    )
-    parser.add_argument("--work-dir", default=".", help="Working directory")
-    parser.add_argument("--tasks", type=Path, default=None, help="Path to tasks JSON file")
-    parser.add_argument("--base-branch", default="main", help="Git base branch (default: main)")
-    parser.add_argument(
-        "--pr-base", default=None,
-        help="Branch that PRs target (default: same as --base-branch)",
-    )
-    parser.add_argument("--model", default=DEFAULT_MODEL, help="Ollama model name")
-    parser.add_argument(
-        "--threshold",
-        type=float,
-        default=DEFAULT_THRESHOLD,
-        help=f"Mean per-reviewer score threshold for auto-approval (default {DEFAULT_THRESHOLD}; lower=stricter; max 10.0)",
-    )
-    parser.add_argument(
-        "--max-cycles",
-        type=int,
-        default=DEFAULT_MAX_CYCLES,
-        help=f"Max review+fix cycles per task (default {DEFAULT_MAX_CYCLES})",
-    )
-    parser.add_argument("--only", nargs="+", metavar="ID", help="Run only these task IDs")
-    parser.add_argument("--no-check", action="store_true", help="Skip Ollama connectivity check")
-    parser.add_argument("--no-tools", action="store_true", help="Skip cycle tool execution")
-    parser.add_argument("--no-resume", action="store_true", help="Skip checking for open PRs from previous runs")
-    parser.add_argument("--no-detect", action="store_true", help="Skip project stack auto-detection")
-    parser.add_argument("--no-plan", action="store_true", help="Skip planning pass before implementation")
-    parser.add_argument("--no-gh", action="store_true", help="Skip gh calls")
-    parser.add_argument("--no-git", action="store_true", help="Skip git operations")
-    parser.add_argument("--plan-model", default=None, help="Ollama model for planning (default: same as --model)")
-    parser.add_argument("--agent-tools", action="store_true", help="Enable ReAct tool-use loop for all phases")
-    parser.add_argument("--agent-max-rounds", type=int, default=None, help=f"Max tool-use rounds per phase (default {config.AGENT_MAX_ROUNDS})")
-    parser.add_argument("--allow-run-command", action="store_true", help="Allow LLM to run arbitrary shell commands via run_command tool")
-    parser.add_argument(
-        "--no-index",
-        action="store_true",
-        help="Skip building the semantic project index (use BM25 + full doc context)",
-    )
-    parser.add_argument(
-        "--embed-model", default=None, help=f"Ollama embedding model (default: {DEFAULT_MODEL})"
-    )
-    parser.add_argument("--git-cmd", default=None, help="git binary/alias (e.g. git.dnl_key)")
-    parser.add_argument("--gh-cmd", default=None, help="gh binary/alias (e.g. gh.dnl)")
-    parser.add_argument(
-        "--github-owner",
-        default=None,
-        help="GitHub repo owner (auto-detected from remote if omitted)",
-    )
-    parser.add_argument(
-        "--github-repo",
-        default=None,
-        help="GitHub repo name (auto-detected from remote if omitted)",
-    )
-    parser.add_argument(
-        "--issue-labels", nargs="+", metavar="LABEL", default=None,
-        help="Filter GitHub issues by label(s)",
-    )
-    parser.add_argument(
-        "--issue-state",
-        default=None,
-        choices=["open", "closed", "all"],
-        help="GitHub issue state to fetch (default: open)",
-    )
-    parser.add_argument("--task", help="Task to work on next", nargs='+')
-    return parser
-
-
-def main() -> None:
+def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
     handler = StatusAwareHandler()
     handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
     logging.basicConfig(level=logging.INFO, handlers=[handler])
     signal.signal(signal.SIGINT, _sigint_handler)
 
-    parser = build_arg_parser()
-    args = parser.parse_args()
-
-    config.WORK_DIR = Path(args.work_dir).resolve()
+    config.WORK_DIR = cli_cfg.work_dir
     config.REVIEWS_DIR = config.WORK_DIR / "reviews"
 
     cfg_search = [config.WORK_DIR]
-    if args.tasks:
-        cfg_search.insert(0, Path(args.tasks).parent.resolve())
+    if cli_cfg.tasks:
+        cfg_search.insert(0, Path(cli_cfg.tasks).parent.resolve())
     cfg = load_config_file(cfg_search)
 
     cmds = cfg.get("commands", {})
     tool_cfg = cfg.get("tools", {})
     gh_cfg = cfg.get("github", {})
 
-    config.GIT_CMD = args.git_cmd or cmds.get("git", tool_cfg.get("git_cmd", "git"))
-    config.GH_CMD = args.gh_cmd or cmds.get("gh", tool_cfg.get("gh_cmd", "gh"))
-    config.GITHUB_OWNER = args.github_owner or gh_cfg.get("owner", "")
-    config.GITHUB_REPO = args.github_repo or gh_cfg.get("repo", "")
-    config.GITHUB_ISSUE_LABELS = args.issue_labels or gh_cfg.get("issue_labels", [])
-    config.GITHUB_ISSUE_STATE = args.issue_state or gh_cfg.get("issue_state", "open")
-    config.MODEL = args.model
-    config.MAX_CYCLES = args.max_cycles
-    config.THRESHOLD = args.threshold
-    pr_base = args.pr_base or gh_cfg.get("pr_base") or None
-    if not args.no_tools:
+    config.GIT_CMD = cli_cfg.git_cmd or cmds.get("git", tool_cfg.get("git_cmd", "git"))
+    config.GH_CMD = cli_cfg.gh_cmd or cmds.get("gh", tool_cfg.get("gh_cmd", "gh"))
+    config.GITHUB_OWNER = cli_cfg.github_owner or gh_cfg.get("owner", "")
+    config.GITHUB_REPO = cli_cfg.github_repo or gh_cfg.get("repo", "")
+    config.GITHUB_ISSUE_LABELS = (
+        list(cli_cfg.issue_labels)
+        if cli_cfg.issue_labels is not None
+        else gh_cfg.get("issue_labels", [])
+    )
+    config.GITHUB_ISSUE_STATE = cli_cfg.issue_state or gh_cfg.get("issue_state", "open")
+    config.MODEL = cli_cfg.model
+    config.MAX_CYCLES = cli_cfg.max_cycles
+    config.THRESHOLD = cli_cfg.threshold
+    pr_base = cli_cfg.pr_base or gh_cfg.get("pr_base") or None
+    if not cli_cfg.no_tools:
         config.CYCLE_TOOLS = cfg.get("cycle", {}).get("tools", [])
 
     # Auto-detect project stack (unless disabled)
-    if not args.no_detect:
+    if not cli_cfg.no_detect:
         try:
             config.PROJECT_PROFILE = detect_project(config.WORK_DIR)
-            if not args.no_tools:
+            if not cli_cfg.no_tools:
                 detected_tools = config.PROJECT_PROFILE.as_cycle_tools()  # type: ignore[union-attr]
                 if detected_tools:
                     explicit_names = {t["name"] for t in config.CYCLE_TOOLS}
@@ -945,26 +854,35 @@ def main() -> None:
         except Exception:
             log.warning("Project auto-detection failed", exc_info=True)
 
-    config.PLAN_ENABLED = not args.no_plan
-    config.GIT_ENABLED = not args.no_git
-    config.GH_ENABLED = not args.no_gh
-    config.PLAN_MODEL = args.plan_model or cfg.get("models", {}).get("plan", "")
+    config.PLAN_ENABLED = not cli_cfg.no_plan
+    config.GIT_ENABLED = not cli_cfg.no_git
+    config.GH_ENABLED = not cli_cfg.no_gh
+    config.PLAN_MODEL = cli_cfg.plan_model or cfg.get("models", {}).get("plan", "")
     agent_cfg = cfg.get("agent", {})
-    config.AGENT_TOOLS_ENABLED = args.agent_tools or agent_cfg.get("tools_enabled", False)
-    if args.agent_max_rounds is not None:
-        config.AGENT_MAX_ROUNDS = args.agent_max_rounds
+    config.AGENT_TOOLS_ENABLED = cli_cfg.agent_tools or agent_cfg.get("tools_enabled", False)
+    if cli_cfg.agent_max_rounds is not None:
+        config.AGENT_MAX_ROUNDS = cli_cfg.agent_max_rounds
     elif "max_rounds" in agent_cfg:
         config.AGENT_MAX_ROUNDS = int(agent_cfg["max_rounds"])
-    config.AGENT_ALLOW_RUN_COMMAND = args.allow_run_command or agent_cfg.get("allow_run_command", False)
+    config.AGENT_ALLOW_RUN_COMMAND = (
+        cli_cfg.allow_run_command or agent_cfg.get("allow_run_command", False)
+    )
 
-    using_github = args.tasks is None and not args.no_gh 
+    using_github = cli_cfg.tasks is None and not cli_cfg.no_gh
 
     log.info(
-        "Config — model: %s | work-dir: %s | git: %s | gh: %s | threshold: %.1f/10.0 | max-cycles: %d"
-        " | base-branch: %s | pr-base: %s",
-        config.MODEL, config.WORK_DIR, config.GIT_CMD, config.GH_CMD,
-        config.THRESHOLD, config.MAX_CYCLES,
-        args.base_branch, pr_base or args.base_branch,
+        (
+            "Config — model: %s | work-dir: %s | git: %s | gh: %s | "
+            "threshold: %.1f/10.0 | max-cycles: %d | base-branch: %s | pr-base: %s"
+        ),
+        config.MODEL,
+        config.WORK_DIR,
+        config.GIT_CMD,
+        config.GH_CMD,
+        config.THRESHOLD,
+        config.MAX_CYCLES,
+        cli_cfg.base_branch,
+        pr_base or cli_cfg.base_branch,
     )
 
     if not config.GITHUB_OWNER or not config.GITHUB_REPO:
@@ -989,7 +907,7 @@ def main() -> None:
     except RuntimeError:
         sys.exit(1)
 
-    if not args.no_check and not check_ollama():
+    if not cli_cfg.no_check and not check_ollama():
         log.error("Start Ollama first:  ollama serve")
         sys.exit(1)
 
@@ -998,15 +916,15 @@ def main() -> None:
     tasks_path: Path | None = None
 
 
-    if args.task:
+    if cli_cfg.inline_tasks:
         tasks = [{
             "id": f"local__{i}",
             "title": t,
             "description": t
-        } for i, t in enumerate(args.task)]
+        } for i, t in enumerate(cli_cfg.inline_tasks)]
 
-    elif args.tasks:
-        tasks_path = Path(args.tasks)
+    elif cli_cfg.tasks:
+        tasks_path = Path(cli_cfg.tasks)
         if not tasks_path.exists():
             log.error("Tasks file not found: %s", tasks_path)
             sys.exit(1)
@@ -1034,15 +952,15 @@ def main() -> None:
         tasks_path or config.WORK_DIR / "_none_", config.WORK_DIR
     )
 
-    if args.only:
-        tasks = [t for t in tasks if t["id"] in args.only]
-        log.info("Running %d filtered task(s): %s", len(tasks), args.only)
+    if cli_cfg.only:
+        tasks = [t for t in tasks if t["id"] in cli_cfg.only]
+        log.info("Running %d filtered task(s): %s", len(tasks), cli_cfg.only)
     else:
         log.info("Running %d task(s)", len(tasks))
 
     # Check for open PRs from previous runs and let the user decide what to do
-    if not args.no_resume:
-        if resume_open_prs(args.base_branch):
+    if not cli_cfg.no_resume:
+        if resume_open_prs(cli_cfg.base_branch):
             log.info("Exiting at user request.")
             sys.exit(0)
 
@@ -1050,7 +968,7 @@ def main() -> None:
     for i, task in enumerate(tasks, 1):
         log.info("\nTask %d/%d", i, len(tasks))
         try:
-            summary = run_task(task, args.base_branch, pr_base)
+            summary = run_task(task, cli_cfg.base_branch, pr_base)
             results.append(summary)
         except KeyboardInterrupt:
             log.warning("Interrupted — stopping after task %s", task["id"])
@@ -1096,6 +1014,13 @@ def main() -> None:
         "tasks": results,
     }
     (config.REVIEWS_DIR / "run_summary.json").write_text(json.dumps(run_out, indent=2))
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Entry point for `python -m orchestrator` (delegates CLI parsing to `lopr.cli`)."""
+    from lopr.cli import parse_orchestrator_args
+
+    run_orchestrator(parse_orchestrator_args(argv))
 
 
 if __name__ == "__main__":

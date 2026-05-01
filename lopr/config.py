@@ -1,4 +1,7 @@
+from __future__ import annotations
+
 from dataclasses import dataclass
+from pathlib import Path
 
 
 @dataclass
@@ -9,3 +12,37 @@ class Config:
     review_threshold: float = 0.8
     squash_merge: bool = True
     no_git: bool = False
+
+
+@dataclass(frozen=True)
+class OrchestratorCliConfig:
+    """CLI + startup flags for the orchestrator (parsed argv → structured config)."""
+
+    work_dir: Path
+    tasks: Path | None
+    base_branch: str
+    pr_base: str | None
+    model: str
+    threshold: float
+    max_cycles: int
+    only: tuple[str, ...] | None
+    no_check: bool
+    no_tools: bool
+    no_resume: bool
+    no_detect: bool
+    no_plan: bool
+    no_gh: bool
+    no_git: bool
+    plan_model: str | None
+    agent_tools: bool
+    agent_max_rounds: int | None
+    allow_run_command: bool
+    no_index: bool
+    embed_model: str | None
+    git_cmd: str | None
+    gh_cmd: str | None
+    github_owner: str | None
+    github_repo: str | None
+    issue_labels: tuple[str, ...] | None
+    issue_state: str | None
+    inline_tasks: tuple[str, ...] | None
