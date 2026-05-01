@@ -149,6 +149,8 @@ def run_agent_loop(
                 )
             else:
                 result = execute_tool(tool_name, tool_args, work_dir, branch, task_id)
+            log.info("Tool call: %s(%s)", tool_name, json.dumps(tool_args))
+            log.info("Tool result: %s", result[:200])
             if len(result) > _MAX_TOOL_OUTPUT_CHARS:
                 half = _MAX_TOOL_OUTPUT_CHARS // 2
                 result = result[:half] + "\n... [truncated] ...\n" + result[-half:]
@@ -177,4 +179,5 @@ def run_agent_loop(
         return parsed
 
     log.warning("  [%s] max rounds (%d) reached without final output", tag, effective_max)
+    log.info("ReAct loop finished after %d rounds", round_num)
     return None

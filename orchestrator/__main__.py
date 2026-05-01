@@ -47,6 +47,7 @@ from .planner import plan_task
 from .progress import StatusAwareHandler
 from .repo_map import build_repo_map
 from .reviewer import run_all_reviews
+from .vipr_state import sync_vipr_files_json
 from .syntax_check import SOURCE_SYNTAX_SUFFIXES, check_syntax
 
 log = logging.getLogger(__name__)
@@ -1109,6 +1110,11 @@ def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
         sys.exit(1)
 
     ensure_git_repo()
+
+    try:
+        sync_vipr_files_json(config.WORK_DIR)
+    except Exception:
+        log.warning("Could not refresh .vipr/files.json index", exc_info=True)
 
     tasks_path: Path | None = None
 
