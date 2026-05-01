@@ -749,6 +749,7 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
             )
         # ─────────────────────────────────────────────────────────────────────
 
+        sha = None
         if config.GIT_ENABLED:
             sha = commit_all(f"[{task['id']}] cycle {cycle}: {result.get('summary', 'update')}")
             if sha is None and cycle > 1:
