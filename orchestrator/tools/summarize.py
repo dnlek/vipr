@@ -9,6 +9,8 @@ from orchestrator.tools._constants import (
     AGENT_LINTER_MSG_CHARS,
     AGENT_TEST_FAILURES_TO_SHOW,
     AGENT_TEST_MSG_CHARS,
+    LINTER_COMPACT_LINE_MAX,
+    LINTER_COMPACT_MAX_ISSUES,
 )
 
 
@@ -125,9 +127,92 @@ _RE_LINTER_DIAG = re.compile(
     r"^([^\s:]+\.(?:py|pyi|js|cjs|mjs|ts|tsx|jsx|vue|rs|go|java|kt|md)):(\d+)(?::(\d+))?:\s*(.+)$",
     re.MULTILINE,
 )
+_RE_RUFF_RULE = re.compile(r"^([A-Z]+\d+)(?:\s+\[\*\])?\s+(.+)$")
+_RE_RUFF_ARROW = re.compile(r"^\s*-->\s+(.+?):(\d+):(\d+)\s*$")
+_RE_RUFF_HELP = re.compile(r"^help:\s*(.+)$", re.IGNORECASE)
+
+
+def extract_ruff_pretty_issue_lines(
+    text: str,
+    *,
+    max_issues: int = LINTER_COMPACT_MAX_ISSUES,
+    line_max: int = LINTER_COMPACT_LINE_MAX,
+) -> tuple[list[str], int]:
+    """
+    Parse Ruff's multi-line (pretty) diagnostics into one line each:
+    ``path:line CODE message | help`` when ``help:`` is present.
+    """
+    lines = text.splitlines()
+    arrows: list[tuple[int, str, str, str]] = []
+    for i, ln in enumerate(lines):
+        m = _RE_RUFF_ARROW.match(ln)
+        if m:
+            arrows.append((i, m.group(1).strip(), m.group(2), m.group(3)))
+
+    if not arrows:
+        return [], 0
+
+    out: list[str] = []
+    total = len(arrows)
+    for idx, (i, path, line, _col) in enumerate(arrows):
+        if len(out) >= max_issues:
+            break
+        code, msg = "?", ""
+        for j in range(i - 1, max(-1, i - 15), -1):
+            if j < 0:
+                break
+            stripped = lines[j].strip()
+            if not stripped or stripped.startswith("|") or stripped.startswith("-"):
+                continue
+            rm = _RE_RUFF_RULE.match(stripped)
+            if rm:
+                code, msg = rm.group(1), rm.group(2).strip()
+                break
+        help_txt = ""
+        block_end = arrows[idx + 1][0] if idx + 1 < len(arrows) else len(lines)
+        for j in range(i + 1, min(block_end, i + 40)):
+            hm = _RE_RUFF_HELP.match(lines[j].strip())
+            if hm:
+                help_txt = hm.group(1).strip()
+                break
+        combined = f"{msg} | {help_txt}" if help_txt else msg
+        combined = " ".join(combined.split())
+        # One physical line, Ruff one-line shape so parse_linter_issues still works if re-parsed
+        one = f"{path}:{line}:{_col}: {code} {combined}"
+        one = _truncate_msg(one, line_max)
+        out.append(one)
+
+    return out, total
+
+
+def compact_linter_stdout(stdout: str, tool_name: str = "", tool_type: str = "") -> str:
+    """
+    Replace verbose Ruff-style stdout with one-line-per-issue text for logs and LLM context.
+    Non-lint tools and unrecognized formats are returned unchanged.
+    """
+    is_lint = (tool_type or "").lower() == "lint" or "lint" in (tool_name or "").lower()
+    if not is_lint or not (stdout or "").strip():
+        return stdout
+    compact, total = extract_ruff_pretty_issue_lines(stdout)
+    if not compact:
+        return stdout
+    extra = total - len(compact)
+    body = "\n".join(compact)
+    if extra > 0:
+        body += f"\n… and {extra} more issue(s) (output compacted; run ruff locally for full text)"
+    return body
 
 
 def parse_linter_issues(text: str) -> tuple[list[str], int]:
+    pretty, total_pretty = extract_ruff_pretty_issue_lines(
+        text,
+        max_issues=500,
+        line_max=AGENT_LINTER_MSG_CHARS + 80,
+    )
+    if total_pretty > 0:
+        shown = pretty[:AGENT_LINTER_ISSUES_TO_SHOW]
+        return (shown, total_pretty)
+
     raw: list[tuple[str, str, str]] = []
     for m in _RE_LINTER_DIAG.finditer(text):
         path, line, _col, rest = m.group(1), m.group(2), m.group(3), m.group(4)

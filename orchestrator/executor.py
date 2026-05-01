@@ -2,6 +2,7 @@ import ast
 import concurrent.futures
 import logging
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -11,6 +12,12 @@ from pathlib import Path
 from . import config
 
 log = logging.getLogger(__name__)
+
+
+def _is_lint_tool(tool_cfg: dict) -> bool:
+    return (tool_cfg.get("type") or "").lower() == "lint" or "lint" in (
+        tool_cfg.get("name") or ""
+    ).lower()
 
 USER_SHELL = os.environ.get("SHELL", "/bin/bash")
 _current_proc: subprocess.Popen | None = None
@@ -40,7 +47,17 @@ def run_tools(
             stderr = "Tool timed out"
             exit_code = -1
 
-        max_len = 4000
+        if _is_lint_tool(tool_cfg):
+            from .tools.summarize import compact_linter_stdout
+
+            stdout = compact_linter_stdout(
+                stdout or "",
+                tool_name=tool_cfg.get("name", ""),
+                tool_type=tool_cfg.get("type", ""),
+            )
+            max_len = 12000
+        else:
+            max_len = 4000
         if len(stdout) > max_len:
             stdout = stdout[:2000] + "\n... [truncated] ...\n" + stdout[-2000:]
         if len(stderr) > max_len:
@@ -208,6 +225,72 @@ def check_python_syntax(py_paths: list[str], work_dir: Path) -> list[dict]:
                 "status": "finding",
             })
     return failures
+
+
+def normalize_repo_rel_path(p: str) -> str:
+    return p.replace("\\", "/").strip().lstrip("./")
+
+
+# One-line Ruff summaries from compact_linter_stdout, or ``--> path:line:col`` lines.
+_PATH_FROM_LINT_LINE = re.compile(
+    r"^((?:[\w.-]|/|_)+\.(?:py|pyi)):(\d+):(\d+):\s",
+)
+
+
+def path_from_lint_summary_line(line: str) -> str | None:
+    n = line.replace("\\", "/").strip()
+    m = _PATH_FROM_LINT_LINE.match(n)
+    if m:
+        return normalize_repo_rel_path(m.group(1))
+    m2 = re.search(r"-->\s+(\S+?):(\d+):(\d+)\s*$", n)
+    if m2:
+        cand = m2.group(1).strip()
+        if cand.endswith((".py", ".pyi")):
+            return normalize_repo_rel_path(cand)
+    return None
+
+
+def filter_linter_output_to_touched(stdout: str, touched_py: list[str] | None) -> str:
+    """Keep only diagnostics whose path is in touched_py (repo-relative)."""
+    if not touched_py or not (stdout or "").strip():
+        return stdout
+    touched = {normalize_repo_rel_path(p) for p in touched_py}
+    kept: list[str] = []
+    for line in stdout.splitlines():
+        ls = line.strip()
+        if not ls:
+            continue
+        if ls.startswith("…") and "more issue" in ls:
+            continue
+        p = path_from_lint_summary_line(line)
+        if p is None:
+            continue
+        if p in touched:
+            kept.append(line.rstrip())
+    return "\n".join(kept)
+
+
+def filter_linter_failure_for_touched(failure: dict, touched_py: list[str] | None) -> dict:
+    """Drop lint stdout lines outside touched_py; leave syntax/tests/other tools unchanged."""
+    name = (failure.get("name") or "").lower()
+    if "lint" not in name or not touched_py:
+        return failure
+    out = dict(failure)
+    if out.get("stdout"):
+        out["stdout"] = filter_linter_output_to_touched(out["stdout"], touched_py)
+    return out
+
+
+def filter_failures_lint_to_touched(
+    failures: list[dict], touched_py: list[str] | None
+) -> list[dict]:
+    if not touched_py:
+        return list(failures)
+    return [filter_linter_failure_for_touched(f, touched_py) for f in failures]
+
+
+def failures_have_actionable_output(failures: list[dict]) -> bool:
+    return any((f.get("stdout") or "").strip() or (f.get("stderr") or "").strip() for f in failures)
 
 
 def filter_gitignored(files: list[dict]) -> list[dict]:

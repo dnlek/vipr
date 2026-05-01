@@ -30,12 +30,12 @@ class TestPrerequisites:
             "title": "Test",
             "prerequisite_prs": [123, 456]
         }
-        
+
         # Mock subprocess to simulate unmerged PRs
         mock_result = MagicMock()
         mock_result.returncode = 0
         mock_result.stdout = json.dumps({"state": "OPEN"})
-        
+
         with patch("orchestrator.load_prerequisites_config", return_value=config):
             with patch("subprocess.run", return_value=mock_result):
                 result = orchestrator.check_prerequisites(task)
@@ -79,7 +79,7 @@ class TestPrerequisites:
             else:
                 mock_result.stdout = json.dumps({"state": "OPEN"})
             return mock_result
-        
+
         with patch("orchestrator.load_prerequisites_config", return_value=config):
             with patch("subprocess.run", side_effect=mock_run):
                 result = orchestrator.check_prerequisites(task)

@@ -3,7 +3,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from . import config
-from .executor import run_tools
+from .executor import filter_linter_output_to_touched, run_tools
 from .llm import (
     _log_thinking,
     _parse_plain_review,
@@ -48,14 +48,28 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) 
 
     # Cycle-level tools ran once before reviews — hard ground truth, not opinion
     cycle_tool_results = cfg.get("cycle_tool_results", [])
+    cycle_touched_py = cfg.get("cycle_touched_py") or []
     cycle_tool_str = ""
     if cycle_tool_results:
         cycle_tool_str = "\n\nCYCLE TOOL RESULTS (executed before this review — treat as ground truth):\n"
         for tr in cycle_tool_results:
             icon = "✅" if tr["exit_code"] == 0 else "❌"
             cycle_tool_str += f"\n{icon} **{tr['name']}** (exit {tr['exit_code']})\n"
-            if tr.get("stdout"):
-                cycle_tool_str += f"```\n{tr['stdout']}\n```\n"
+            out = tr.get("stdout") or ""
+            if (
+                cycle_touched_py
+                and tr.get("exit_code")
+                and "lint" in (tr.get("name") or "").lower()
+                and out.strip()
+            ):
+                out = filter_linter_output_to_touched(out, cycle_touched_py)
+                if not out.strip():
+                    out = (
+                        "(Lint reported issues only in files not edited this cycle — "
+                        "omitted here; do not request fixes there unless the task says so.)"
+                    )
+            if out.strip():
+                cycle_tool_str += f"```\n{out}\n```\n"
             if tr.get("stderr"):
                 cycle_tool_str += f"```stderr\n{tr['stderr']}\n```\n"
 
@@ -165,6 +179,11 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) 
             "verdict": "approve",
             "summary": "empty response — no findings recorded",
         }
+
+    # Models often put the human role (e.g. "API/UX Designer") in "perspective" — force the
+    # stable id so downstream paths (review_*.json) never treat "/" as a directory separator.
+    if isinstance(result, dict):
+        result["perspective"] = perspective["name"]
 
     result["role"] = perspective["role"]
     result["tool_results"] = tool_results

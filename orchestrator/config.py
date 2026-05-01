@@ -67,13 +67,14 @@ Your focus area: {focus}
 Review the provided diff carefully. Identify issues, suggest improvements, and assign a score.
 Reply with ONLY a JSON object matching this schema:
 {{
-  "perspective": "string",
-  "role": "string",
-  "score": number,
-  "verdict": "approve" | "request_changes",
-  "summary": "string",
-  "action_items": [{{"file": "string", "line": number|null, "problem": "string", "fix": "string"}}]
+    "perspective": "{name}",
+    "role": "string",
+    "score": number,
+    "verdict": "approve" | "request_changes",
+    "summary": "string",
+    "action_items": [{{"file": "string", "line": number|null, "problem": "string", "fix": "string"}}]
 }}
+The "perspective" value MUST be exactly "{name}" (the reviewer id), not a job title or role label.
 """
 
 # Mutable globals set by main() at startup

@@ -19,6 +19,8 @@ from .executor import (
     commit_all,
     create_task_branch,
     ensure_git_repo,
+    failures_have_actionable_output,
+    filter_failures_lint_to_touched,
     filter_gitignored,
     get_diff,
     merge_files,
@@ -50,6 +52,12 @@ log = logging.getLogger(__name__)
 IMPL_SYSTEM = """\
 You are an expert software engineer. Implement the task completely and correctly.
 Be concise: no explanations, no comments in code unless essential, no filler text.
+
+Task priority:
+- Deliver what the user asked for first (renames, refactors, features). Use search_repo or the
+  file list to find every occurrence if the task is project-wide (e.g. rename a string or
+  identifier everywhere it must change).
+- Do not spend the cycle on unrelated style or lint preferences unless the task explicitly says so.
 
 Output rules:
 - Files that do NOT yet exist → "new_files" with full content.
@@ -102,8 +110,18 @@ Return ONLY a valid JSON object:
 
 TOOL_FIX_SYSTEM = """\
 You are an expert software engineer. Tool execution produced errors that must be fixed.
-The tool output below is ground truth — fix exactly what it reports, nothing more.
-Use the file content provided to write exact verbatim search strings.
+The tool output below is ground truth.
+
+Scope (critical):
+- For linter output: fix ONLY issues in files listed under paths edited this cycle. Never edit
+  other files for lint/style unless the user task explicitly asks for repo-wide lint cleanup.
+- Fix ONLY violations shown in the tool output for the files whose full content was included.
+- If the user task (see Task title) is unfinished (e.g. a rename), complete that task in the SAME
+  files you touch for the errors — do not ignore the task to chase style-only churn elsewhere.
+- Prefer the smallest edit that resolves each reported issue. Do not reformat or restyle code
+  that has no reported problem on those lines.
+- Do not convert f-strings to %-formatting (or the reverse) unless the linter output explicitly
+  flags that exact line and rule.
 
 Output rules:
 - Changes to existing files → "edits" with search/replace blocks.
@@ -123,6 +141,29 @@ Return ONLY a valid JSON object:
   ],
   "summary": "one-line description of what was fixed"
 }"""
+
+
+def _prioritize_paths_for_tool_fix(
+    mentioned: set[str],
+    touched_py: list[str] | None,
+    *,
+    overflow_cap: int = 12,
+    no_touch_cap: int = 20,
+) -> list[str]:
+    """Prefer paths touched this cycle so lint-fix does not load the whole repo."""
+    if not mentioned:
+        return []
+    touched_list = list(touched_py or [])
+    seen: set[str] = set()
+    priority: list[str] = []
+    for p in touched_list:
+        if p in mentioned and p not in seen:
+            priority.append(p)
+            seen.add(p)
+    rest = sorted(p for p in mentioned if p not in seen)
+    if priority:
+        return priority + rest[:overflow_cap]
+    return rest[:no_touch_cap]
 
 
 def _sigint_handler(signum: int, frame: object) -> None:
@@ -381,7 +422,11 @@ def apply_fixes(
     return result
 
 
-def apply_tool_fixes(task: dict, failures: list[dict]) -> dict:
+def apply_tool_fixes(
+    task: dict,
+    failures: list[dict],
+    touched_py: list[str] | None = None,
+) -> dict:
     log.info("Requesting tool-failure fixes for: %s", [f["name"] for f in failures])
     repo_map = build_repo_map(config.WORK_DIR)
 
@@ -393,8 +438,16 @@ def apply_tool_fixes(task: dict, failures: list[dict]) -> dict:
             for m in _re.finditer(r"([\w./\\-]+\.py)(?::\d+)?", text):
                 mentioned.add(m.group(1))
 
+    ordered = _prioritize_paths_for_tool_fix(mentioned, touched_py)
+    if len(ordered) < len(mentioned):
+        log.info(
+            "  tool-fix: file context %d → %d path(s) (touched-this-cycle first; cap spillover)",
+            len(mentioned),
+            len(ordered),
+        )
+
     file_contexts = ""
-    for fp in sorted(mentioned):
+    for fp in ordered:
         p = config.WORK_DIR / fp
         if p.exists():
             file_contexts += f"\n\n--- {fp} ---\n{p.read_text(encoding='utf-8')}"
@@ -407,10 +460,20 @@ def apply_tool_fixes(task: dict, failures: list[dict]) -> dict:
         if f.get("stderr"):
             failures_text += f"```stderr\n{f['stderr']}\n```\n"
 
+    touched_block = ""
+    if touched_py:
+        head = "\n".join(f"  - {p}" for p in touched_py[:48])
+        touched_block = (
+            "Paths edited or syntax-checked this cycle — fix tool errors HERE first "
+            "(do not roam the repo for unrelated cleanups):\n"
+            f"{head}\n\n"
+        )
+
     repo_map_block = f"{repo_map}\n\n" if repo_map else ""
     messages = [
         {"role": "system", "content": TOOL_FIX_SYSTEM},
         {"role": "user", "content": (
+            f"{touched_block}"
             f"{repo_map_block}"
             f"Task: {task['title']}\n\n"
             f"Tool failures to fix (ground truth):\n{failures_text}"
@@ -419,8 +482,8 @@ def apply_tool_fixes(task: dict, failures: list[dict]) -> dict:
     ]
     total_chars = sum(len(m["content"]) for m in messages)
     log.info(
-        "  tool-fix context: %d failing tool(s) | %d file(s) from errors | total≈%dtok",
-        len(failures), len(mentioned), total_chars // 4,
+        "  tool-fix context: %d failing tool(s) | %d file(s) in prompt (%d named in output) | total≈%dtok",
+        len(failures), len(ordered), len(mentioned), total_chars // 4,
     )
 
     result = ollama_chat_json(messages, temperature=0.1, tag="tool-fix")
@@ -553,12 +616,24 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
         for attempt in range(1, config.MAX_TOOL_FIX_ATTEMPTS + 1):
             if not failures:
                 break
+            failures_for_fix = filter_failures_lint_to_touched(failures, validated_py)
+            if not failures_have_actionable_output(failures_for_fix):
+                if failures_have_actionable_output(failures) and all(
+                    f.get("exit_code", 0) != 0 and "lint" in (f.get("name") or "").lower()
+                    for f in failures
+                ):
+                    log.warning(
+                        "Lint reported problems only outside files edited this cycle — "
+                        "skipping automated tool-fix. Address those files locally, adjust "
+                        "[cycle].tools scope, or say explicitly to fix repo-wide lint."
+                    )
+                break
             log.info(
                 "Failures (%d) — fix attempt %d/%d: %s",
-                len(failures), attempt, config.MAX_TOOL_FIX_ATTEMPTS,
-                [f["name"] for f in failures],
+                len(failures_for_fix), attempt, config.MAX_TOOL_FIX_ATTEMPTS,
+                [f["name"] for f in failures_for_fix],
             )
-            for f in failures:
+            for f in failures_for_fix:
                 log.warning(
                     "Failure output — %s (exit %s)\nstdout:\n%s\nstderr:\n%s",
                     f.get("name", "?"),
@@ -566,7 +641,7 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
                     f.get("stdout") or "(empty)",
                     f.get("stderr") or "(empty)",
                 )
-            fix = apply_tool_fixes(task, failures)
+            fix = apply_tool_fixes(task, failures_for_fix, touched_py=validated_py)
             fix_new = filter_gitignored(fix.get("new_files", []))
             fix_edits = split_large_edits(fix.get("edits", []), config.WORK_DIR, config.MAX_EDIT_SEARCH_LINES)
             write_files(fix_new)
@@ -609,8 +684,14 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
         diff = get_diff(base_branch)
         log.info("Running code reviews...")
         reviews = run_all_reviews(
-            diff, task, cycle,
-            cfg={"branch": branch, "cycle_tool_results": cycle_tool_results},
+            diff,
+            task,
+            cycle,
+            cfg={
+                "branch": branch,
+                "cycle_tool_results": cycle_tool_results,
+                "cycle_touched_py": validated_py,
+            },
         )
 
         from .storage import save_cycle

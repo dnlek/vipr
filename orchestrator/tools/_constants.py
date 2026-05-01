@@ -7,7 +7,10 @@ MAX_CMD_CHARS = 3000
 AGENT_TEST_FAILURES_TO_SHOW = 2
 AGENT_LINTER_ISSUES_TO_SHOW = 10
 AGENT_TEST_MSG_CHARS = 100
-AGENT_LINTER_MSG_CHARS = 90
+# One-line linter summaries (path:line CODE message [| help]); cap total width
+AGENT_LINTER_MSG_CHARS = 140
+LINTER_COMPACT_LINE_MAX = 160
+LINTER_COMPACT_MAX_ISSUES = 80
 
 PLAN_TOOLS = ["get_code", "get_function", "search_repo", "search_file"]
 IMPLEMENT_TOOLS = [
