@@ -1,8 +1,10 @@
 """
-Local `.vipr/` workspace state (file content hashes for change tracking).
+Local `.vipr/` workspace state: SQLite file index and per-file embedding chunks.
 
-`files.json` shape: ``{"path/to/file": {"hash": "<sha256>", ...}}`` — extra keys per path are
-preserved across syncs when paths still exist.
+Database: ``.vipr/files.db`` with tables ``files`` (``id``, ``path`` UNIQUE, ``hash``, ``size``,
+``mtime``, ``token_count``, ``last_indexed``) and ``chunks`` (token spans + float32 ``embedding``
+BLOB + ``model``). Chunks are rebuilt when a file's content hash changes; unchanged hashes skip
+re-embedding.
 
 Indexed paths:
 
@@ -15,13 +17,16 @@ Indexed paths:
 
 from __future__ import annotations
 
+import array
 import hashlib
 import json
 import logging
+import sqlite3
 import subprocess
 from pathlib import Path
-from typing import Any
 
+import requests
+import tiktoken
 from pathspec.gitignore import GitIgnoreSpec
 
 from . import config
@@ -29,7 +34,46 @@ from . import config
 log = logging.getLogger(__name__)
 
 VIPR_DIR_NAME = ".vipr"
-FILES_JSON_NAME = "files.json"
+FILES_DB_NAME = "files.db"
+
+_FILES_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS files (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    path TEXT NOT NULL UNIQUE,
+    hash TEXT NOT NULL,
+    size INTEGER,
+    mtime REAL,
+    token_count INTEGER,
+    last_indexed TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+"""
+
+_FILES_REQUIRED_COLUMNS = frozenset(
+    {"id", "path", "hash", "size", "mtime", "token_count", "last_indexed"}
+)
+
+_CHUNKS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS chunks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    file_id INTEGER NOT NULL,
+    chunk_index INTEGER NOT NULL,
+    start_offset INTEGER NOT NULL,
+    end_offset INTEGER NOT NULL,
+    embedding BLOB NOT NULL,
+    model TEXT NOT NULL,
+    FOREIGN KEY (file_id) REFERENCES files(id) ON DELETE CASCADE
+);
+"""
+
+_CHUNKS_REQUIRED_COLUMNS = frozenset(
+    {"id", "file_id", "chunk_index", "start_offset", "end_offset", "embedding", "model"}
+)
+
+# Sliding windows are in **tiktoken token indices** (stored in start_offset / end_offset).
+CHUNK_MAX_TOKENS = 512
+CHUNK_OVERLAP_TOKENS = 64
+
+_EMBED_HTTP_TIMEOUT_S = 120
 
 _SKIP_PARTS = frozenset({
     ".git",
@@ -47,8 +91,8 @@ def vipr_dir(work_dir: Path) -> Path:
     return work_dir / VIPR_DIR_NAME
 
 
-def files_json_path(work_dir: Path) -> Path:
-    return vipr_dir(work_dir) / FILES_JSON_NAME
+def vipr_db_path(work_dir: Path) -> Path:
+    return vipr_dir(work_dir) / FILES_DB_NAME
 
 
 def _default_skip_relpath(rel: str) -> bool:
@@ -63,6 +107,70 @@ def _sha256_file(path: Path) -> str:
         while chunk := f.read(1024 * 1024):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _tiktoken_encoding() -> tiktoken.Encoding:
+    """Prefer ``o200k_base`` (GPT-4o); fall back to ``cl100k_base``."""
+    for name in ("o200k_base", "cl100k_base"):
+        try:
+            return tiktoken.get_encoding(name)
+        except KeyError:
+            continue
+    msg = "tiktoken missing o200k_base and cl100k_base encodings"
+    raise RuntimeError(msg)
+
+
+def _token_chunks(
+    encoding: tiktoken.Encoding,
+    text: str,
+    max_tokens: int,
+    overlap: int,
+) -> list[dict[str, int | str]]:
+    """Non-overlapping then sliding windows; ``start_token`` / ``end_token`` are token indices."""
+    tokens = encoding.encode(text)
+    n = len(tokens)
+    if n == 0:
+        return []
+    out: list[dict[str, int | str]] = []
+    idx = 0
+    start = 0
+    while start < n:
+        end = min(start + max_tokens, n)
+        piece = tokens[start:end]
+        chunk_text = encoding.decode(piece)
+        out.append(
+            {
+                "chunk_index": idx,
+                "start_token": start,
+                "end_token": end,
+                "text": chunk_text,
+            }
+        )
+        idx += 1
+        if end >= n:
+            break
+        next_start = end - overlap
+        if next_start <= start:
+            next_start = start + 1
+        start = next_start
+    return out
+
+
+def _embedding_vector_to_blob(vec: list[float]) -> bytes:
+    return array.array("f", vec).tobytes()
+
+
+def _ollama_embed_text(prompt: str) -> list[float]:
+    url = f"{config.OLLAMA_URL.rstrip('/')}/api/embeddings"
+    payload = {"model": config.EMBED_MODEL, "prompt": prompt}
+    r = requests.post(url, json=payload, timeout=_EMBED_HTTP_TIMEOUT_S)
+    r.raise_for_status()
+    data = r.json()
+    emb = data.get("embedding")
+    if not isinstance(emb, list):
+        msg = f"embeddings response missing list: {json.dumps(data)[:500]}"
+        raise TypeError(msg)
+    return [float(x) for x in emb]
 
 
 def _git_indexed_paths(work_dir: Path) -> list[str] | None:
@@ -185,79 +293,227 @@ def list_indexed_paths(work_dir: Path) -> list[str]:
     return sorted({p for p in paths if not _default_skip_relpath(p)})
 
 
-def load_existing_files_json(path: Path) -> dict[str, Any]:
-    if not path.is_file():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    out: dict[str, Any] = {}
-    for k, v in data.items():
-        if isinstance(k, str) and isinstance(v, dict):
-            out[k.replace("\\", "/")] = dict(v)
-    return out
+def _files_table_schema_ok(conn: sqlite3.Connection) -> bool:
+    cur = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='files'",
+    )
+    if not cur.fetchone():
+        return False
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(files)")}
+    return _FILES_REQUIRED_COLUMNS.issubset(cols)
 
 
-def sync_vipr_files_json(work_dir: Path) -> dict[str, int | str]:
+def _ensure_files_table(conn: sqlite3.Connection) -> None:
+    if not _files_table_schema_ok(conn):
+        conn.execute("DROP TABLE IF EXISTS chunks")
+        conn.execute("DROP TABLE IF EXISTS files")
+        log.info("vipr index: recreated files table (schema upgrade or first run)")
+    conn.executescript(_FILES_TABLE_SQL)
+
+
+def _chunks_table_schema_ok(conn: sqlite3.Connection) -> bool:
+    cur = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='chunks'",
+    )
+    if not cur.fetchone():
+        return False
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(chunks)")}
+    return _CHUNKS_REQUIRED_COLUMNS.issubset(cols)
+
+
+def _ensure_chunks_table(conn: sqlite3.Connection) -> None:
+    if not _chunks_table_schema_ok(conn):
+        conn.execute("DROP TABLE IF EXISTS chunks")
+        log.info("vipr index: recreated chunks table (schema upgrade or first run)")
+    conn.executescript(_CHUNKS_TABLE_SQL)
+
+
+def _remove_legacy_json(vdir: Path) -> None:
+    legacy = vdir / "files.json"
+    if legacy.is_file():
+        try:
+            legacy.unlink()
+            log.info("Removed legacy %s", legacy.name)
+        except OSError as exc:
+            log.warning("Could not remove legacy files.json: %s", exc)
+
+
+def _delete_stale_paths(conn: sqlite3.Connection, keep: set[str]) -> int:
+    cur = conn.execute("SELECT path FROM files")
+    existing = {row[0] for row in cur.fetchall()}
+    stale = existing - keep
+    if not stale:
+        return 0
+    chunk = 400
+    removed = 0
+    stale_list = list(stale)
+    for i in range(0, len(stale_list), chunk):
+        part = stale_list[i : i + chunk]
+        q = ",".join("?" * len(part))
+        conn.execute(f"DELETE FROM files WHERE path IN ({q})", part)
+        removed += len(part)
+    return removed
+
+
+def sync_vipr_file_index(work_dir: Path) -> dict[str, int | str]:
     """
-    Ensure ``.vipr/`` exists, then rewrite ``files.json`` with SHA-256 hashes for all indexed paths.
+    Ensure ``.vipr/`` exists, create ``files`` / ``chunks`` tables if needed, upsert indexed files,
+    and refresh ``chunks`` + embeddings when a file's hash changes.
 
-    Merges each path's existing dict (except ``hash``) so future metadata survives. Removes
-    entries for paths that no longer exist.
+    Removes DB rows for paths no longer present on disk. Drops legacy ``files.json`` if found.
     """
     work_dir = work_dir.resolve()
     vdir = vipr_dir(work_dir)
     vdir.mkdir(parents=True, exist_ok=True)
-    json_path = files_json_path(work_dir)
+    _remove_legacy_json(vdir)
 
-    previous = load_existing_files_json(json_path)
+    db_path = vipr_db_path(work_dir)
     paths = list_indexed_paths(work_dir)
+    current_set = set(paths)
 
-    new_index: dict[str, dict[str, Any]] = {}
-    updated = 0
-    unchanged = 0
-    for rel in paths:
-        fp = work_dir / rel
-        if not fp.is_file():
-            continue
-        try:
-            digest = _sha256_file(fp)
-        except OSError:
-            log.warning("vipr index: could not read %s — skipping", rel)
-            continue
-        prior = previous.get(rel, {})
-        if not isinstance(prior, dict):
-            prior = {}
-        entry: dict[str, Any] = {k: v for k, v in prior.items() if k != "hash"}
-        entry["hash"] = digest
-        new_index[rel] = entry
-        old_h = prior.get("hash") if isinstance(prior.get("hash"), str) else None
-        if old_h == digest:
-            unchanged += 1
-        else:
+    upsert_sql = """INSERT INTO files (path, hash, size, mtime, token_count)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(path) DO UPDATE SET
+    hash = excluded.hash,
+    size = excluded.size,
+    mtime = excluded.mtime,
+    token_count = COALESCE(excluded.token_count, files.token_count),
+    last_indexed = CURRENT_TIMESTAMP"""
+
+    insert_chunk_sql = """
+    INSERT INTO chunks (
+        file_id, chunk_index, start_offset, end_offset, embedding, model
+    ) VALUES (?, ?, ?, ?, ?, ?)
+    """
+
+    model_name = config.EMBED_MODEL
+    encoding = _tiktoken_encoding()
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        _ensure_files_table(conn)
+        _ensure_chunks_table(conn)
+
+        cur = conn.execute("SELECT path, hash FROM files")
+        previous_hashes = {row[0]: row[1] for row in cur.fetchall()}
+
+        updated = 0
+        unchanged = 0
+        written = 0
+        embed_failed = 0
+        for rel in paths:
+            fp = work_dir / rel
+            if not fp.is_file():
+                continue
+            try:
+                st = fp.stat()
+                digest = _sha256_file(fp)
+            except OSError:
+                log.warning("vipr index: could not read %s — skipping", rel)
+                continue
+            old_h = previous_hashes.get(rel)
+            if old_h == digest:
+                unchanged += 1
+                conn.execute(
+                    upsert_sql,
+                    (rel, digest, int(st.st_size), float(st.st_mtime), None),
+                )
+                written += 1
+                continue
+
             updated += 1
+            try:
+                text = fp.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                log.warning("vipr index: could not read text %s — skipping", rel)
+                continue
 
-    json_path.write_text(
-        json.dumps(new_index, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-    removed = len(previous) - len(set(previous) & set(new_index))
-    n = len(new_index)
-    log.info(
-        "vipr index: %d file(s) → %s (%d updated hash, %d unchanged, %d dropped)",
-        n,
-        json_path.relative_to(work_dir),
-        updated,
-        unchanged,
-        max(0, removed),
-    )
-    return {
-        "total": n,
-        "hash_updated": updated,
-        "hash_unchanged": unchanged,
-        "removed_stale_paths": max(0, removed),
-        "json_path": str(json_path),
-    }
+            token_count = len(encoding.encode(text))
+            chunk_specs = _token_chunks(
+                encoding,
+                text,
+                CHUNK_MAX_TOKENS,
+                CHUNK_OVERLAP_TOKENS,
+            )
+            vectors: list[list[float]] = []
+            try:
+                for spec in chunk_specs:
+                    vectors.append(_ollama_embed_text(str(spec["text"])))
+            except (OSError, TypeError, ValueError, requests.RequestException) as exc:
+                embed_failed += 1
+                log.warning("vipr index: embeddings failed for %s — %s", rel, exc)
+                try:
+                    row = conn.execute(
+                        "SELECT id FROM files WHERE path = ?",
+                        (rel,),
+                    ).fetchone()
+                    if row is not None:
+                        conn.execute("DELETE FROM chunks WHERE file_id = ?", (row[0],))
+                except sqlite3.Error:
+                    log.debug("vipr index: chunk cleanup after embed failure", exc_info=True)
+                continue
+
+            try:
+                conn.execute("BEGIN")
+                conn.execute(
+                    upsert_sql,
+                    (
+                        rel,
+                        digest,
+                        int(st.st_size),
+                        float(st.st_mtime),
+                        token_count,
+                    ),
+                )
+                fid_row = conn.execute(
+                    "SELECT id FROM files WHERE path = ?",
+                    (rel,),
+                ).fetchone()
+                if fid_row is None:
+                    conn.rollback()
+                    log.warning("vipr index: missing file row after upsert for %s", rel)
+                    continue
+                file_id = int(fid_row[0])
+                conn.execute("DELETE FROM chunks WHERE file_id = ?", (file_id,))
+                for spec, vec in zip(chunk_specs, vectors, strict=True):
+                    blob = _embedding_vector_to_blob(vec)
+                    conn.execute(
+                        insert_chunk_sql,
+                        (
+                            file_id,
+                            int(spec["chunk_index"]),
+                            int(spec["start_token"]),
+                            int(spec["end_token"]),
+                            blob,
+                            model_name,
+                        ),
+                    )
+                conn.commit()
+            except sqlite3.Error:
+                conn.rollback()
+                log.warning("vipr index: DB write failed for %s", rel, exc_info=True)
+                continue
+
+            written += 1
+
+        removed = _delete_stale_paths(conn, current_set)
+
+        log.info(
+            "vipr index: %d file(s) → %s (%d hash changed/new, %d unchanged, "
+            "%d embed failure(s), %d row(s) removed)",
+            written,
+            db_path.relative_to(work_dir),
+            updated,
+            unchanged,
+            embed_failed,
+            removed,
+        )
+        return {
+            "total": written,
+            "hash_updated": updated,
+            "hash_unchanged": unchanged,
+            "embed_failed": embed_failed,
+            "removed_stale_paths": removed,
+            "db_path": str(db_path),
+        }

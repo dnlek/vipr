@@ -5,6 +5,7 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "qwen3.6:35b-a3b-q8_0"
+DEFAULT_EMBED_MODEL = "nomic-embed-text"
 DEFAULT_MAX_CYCLES = 3
 DEFAULT_THRESHOLD = 3.0
 OLLAMA_URL = "http://localhost:11434"
@@ -88,6 +89,7 @@ GITHUB_REPO: str = ""
 GITHUB_ISSUE_LABELS: list[str] = []
 GITHUB_ISSUE_STATE: str = "open"
 MODEL: str = DEFAULT_MODEL
+EMBED_MODEL: str = DEFAULT_EMBED_MODEL
 MAX_CYCLES: int = DEFAULT_MAX_CYCLES
 THRESHOLD: float = DEFAULT_THRESHOLD
 PROJECT_CONTEXT: str = ""

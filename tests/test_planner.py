@@ -114,13 +114,17 @@ class TestPlanTask(unittest.TestCase):
         self._orig_plan_model = config.PLAN_MODEL
         self._orig_model = config.MODEL
         self._orig_work_dir = config.WORK_DIR
+        self._orig_agent_tools = config.AGENT_TOOLS_ENABLED
         config.WORK_DIR = Path("/nonexistent_lopr_test_dir")
+        # plan_task uses run_agent_loop when True; these tests mock ollama_chat_json only.
+        config.AGENT_TOOLS_ENABLED = False
 
     def tearDown(self):
         config.PLAN_ENABLED = self._orig_enabled
         config.PLAN_MODEL = self._orig_plan_model
         config.MODEL = self._orig_model
         config.WORK_DIR = self._orig_work_dir
+        config.AGENT_TOOLS_ENABLED = self._orig_agent_tools
 
     def test_disabled_returns_empty_plan(self):
         config.PLAN_ENABLED = False
