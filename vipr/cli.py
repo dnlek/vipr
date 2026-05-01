@@ -10,7 +10,7 @@ from vipr.executor import run_tasks
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description="lopr: LLM-powered PR reviewer")
+    parser = argparse.ArgumentParser(description="Vipr: LLM-powered PR reviewer")
     parser.add_argument("--base-branch", default="main", help="Target branch for PRs")
     parser.add_argument(
         "--isolated",
@@ -155,6 +155,8 @@ def build_orchestrator_arg_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Task sources (in priority order):
+  WORDS …          inline tasks (same as --task; quote for a single multi-word task)
+  --task WORD …    inline tasks (each WORD is a separate task unless grouped in quotes)
   --tasks FILE     load from a JSON file
   (none)           fetch open issues from GitHub via gh CLI
 
@@ -187,6 +189,12 @@ Q&A (answer printed to stdout):
     )
     _add_orchestrator_shared_arguments(parser)
     parser.add_argument("--task", help="Task to work on next", nargs="+")
+    parser.add_argument(
+        "task_words",
+        nargs="*",
+        metavar="WORD",
+        help="Inline task(s), same as --task (omit if using --task, --tasks, or GitHub issues)",
+    )
     return parser
 
 
@@ -383,10 +391,19 @@ def parse_orchestrator_args(argv: list[str] | None = None) -> OrchestratorCliCon
     def tup_task(x: list[str] | None) -> tuple[str, ...] | None:
         return tuple(x) if x else None
 
+    if ns.task and ns.task_words:
+        print(
+            "vipr: use either positional WORDS or --task, not both.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+    inline = tup_task(ns.task_words) if ns.task_words else tup_task(ns.task)
+
     return _orchestrator_config_from_namespace(
         ns,
         ask=False,
-        inline_tasks=tup_task(ns.task),
+        inline_tasks=inline,
         agent_tools=None,
     )
 
