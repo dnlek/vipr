@@ -275,6 +275,18 @@ def implement(task: dict) -> dict:
     merged_paths += [p for p in ctx_paths if p not in set(merged_paths)]
     files_to_load = merged_paths
 
+    file_hints: list[str] = []
+    seen_hints: set[str] = set()
+    for seq in (target_paths, ctx_paths, explicit):
+        for p in seq:
+            if p not in seen_hints:
+                seen_hints.add(p)
+                file_hints.append(p)
+            if len(file_hints) >= 3:
+                break
+        if len(file_hints) >= 3:
+            break
+
     path_lines: list[str] = []
     for fp in files_to_load:
         exists = (config.WORK_DIR / fp).exists()
@@ -292,6 +304,10 @@ def implement(task: dict) -> dict:
         )
 
     user_msg = f"Task: {task['title']}\n\n{task['description']}"
+    if file_hints:
+        joined = ", ".join(file_hints)
+        log.info("Planner file hints (top 3): %s", joined)
+        user_msg += f"\n\nTop file hints: {joined}"
     if plan.get("intent"):
         user_msg += f"\n\nPlanner intent: {plan['intent']}"
     if plan.get("summary"):
