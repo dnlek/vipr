@@ -5,6 +5,7 @@ from __future__ import annotations
 from orchestrator.tools.get_code import ENTRY as _get_code
 from orchestrator.tools.get_function import ENTRY as _get_function
 from orchestrator.tools.get_lines import ENTRY as _get_lines
+from orchestrator.tools.move_path import ENTRY as _move_path
 from orchestrator.tools.run_command import ENTRY as _run_command
 from orchestrator.tools.run_linter import ENTRY as _run_linter
 from orchestrator.tools.run_tests import ENTRY as _run_tests
@@ -15,6 +16,7 @@ TOOL_REGISTRY: dict[str, dict] = {
     "get_code": _get_code,
     "get_function": _get_function,
     "get_lines": _get_lines,
+    "move_path": _move_path,
     "search_file": _search_file,
     "search_repo": _search_repo,
     "run_command": _run_command,

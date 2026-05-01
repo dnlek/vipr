@@ -63,8 +63,9 @@ Task priority:
 
 Output rules:
 - The prompt does NOT include full file bodies. Read and search code with your tools (get_code,
-  get_lines, search_file, search_repo) before proposing edits; copy verbatim search strings from
-  tool output.
+  get_lines, search_file, search_repo, move_path) before proposing edits; copy verbatim search
+  strings from tool output. Use move_path only for renames/moves inside the repo (both paths
+  repo-relative).
 - If a path already exists in the repo (or appears in the file list / repo map), you MUST use
   "edits" with search/replace blocks — never put that path under "new_files". Full-file
   "new_files" overwrites for existing modules are wrong for renames/refactors and will break the tree.
@@ -267,7 +268,7 @@ def implement(task: dict) -> dict:
     if path_lines:
         paths_section = (
             "\n\nPlanner / task paths to consider (read contents with get_code, get_lines, "
-            "search_file, or search_repo — file bodies are NOT inlined here):\n"
+            "search_file, search_repo, or move_path — file bodies are NOT inlined here):\n"
             + "\n".join(path_lines[:200])
             + ("\n  … (paths truncated)" if len(path_lines) > 200 else "")
         )

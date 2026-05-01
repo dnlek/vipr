@@ -227,10 +227,53 @@ def preview_unparsed_response(raw: str, max_chars: int = 6000) -> str:
     )
 
 
-def extract_json(raw: str) -> dict | None:
+def _balanced_brace_slice(text: str, open_ch: str, close_ch: str) -> str | None:
+    """First JSON object or array slice with balanced delimiters (strings honor escapes)."""
+    start = text.find(open_ch)
+    if start < 0:
+        return None
+    depth = 0
+    in_str = False
+    esc = False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+                continue
+            if ch == open_ch:
+                depth += 1
+            elif ch == close_ch:
+                depth -= 1
+                if depth == 0:
+                    return text[start : i + 1]
+    return None
+
+
+def extract_json(raw: str) -> Any | None:
     if not raw:
         return None
     text = _strip_thinking_markers(raw).strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+
+    for slicer in (("{", "}"), ("[", "]")):
+        cand = _balanced_brace_slice(text, slicer[0], slicer[1])
+        if cand:
+            try:
+                return json.loads(cand)
+            except json.JSONDecodeError:
+                continue
+
     for pattern in [
         r"```(?:json)?\s*([\s\S]*?)```",
         r"(\{[\s\S]*\})",
@@ -242,10 +285,7 @@ def extract_json(raw: str) -> dict | None:
                 return json.loads(m.group(1).strip())
             except json.JSONDecodeError:
                 continue
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        return None
+    return None
 
 
 def ollama_chat_json(
