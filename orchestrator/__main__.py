@@ -255,6 +255,26 @@ def implement(task: dict) -> dict:
         config.AGENT_TOOLS_ENABLED,
     )
 
+    from . import progress as _prog
+
+    _paths_with_body = [fp for fp in files_to_load if (config.WORK_DIR / fp).exists()]
+    _prog.phase_detail(
+        f"Prompt includes repo map ({len(repo_map):,} ch) and "
+        f"{len(_paths_with_body)} file body/bodies ({len(context_blocks):,} ch from files)"
+    )
+    if _paths_with_body:
+        _prev = ", ".join(_paths_with_body[:25])
+        if len(_paths_with_body) > 25:
+            _prev += f", … +{len(_paths_with_body) - 25} more"
+        _prog.phase_detail(f"Files read into this prompt: {_prev}")
+    if config.AGENT_TOOLS_ENABLED:
+        _prog.phase_detail("Agent tools on — each tool call prints as ↳ during implement")
+    else:
+        _prog.phase_detail(
+            "Agent tools off — one long model call; no tool lines until next cycle "
+            "(thinking/preamble logged at INFO when the model returns)"
+        )
+
     if config.AGENT_TOOLS_ENABLED:
         branch = f"task/{task['id']}"
         result = run_agent_loop(

@@ -117,27 +117,65 @@ def check_ollama() -> bool:
     return True
 
 
+_THINKING_BLOCK_PATTERNS = (
+    r"<think>([\s\S]*?)</think>",
+    r"<think>([\s\S]*?)</think>",
+    r"<thinking>([\s\S]*?)</thinking>",
+)
+
+
+def _strip_thinking_markers(text: str) -> str:
+    """Remove common model reasoning wrappers before JSON parsing or previews."""
+    out = text
+    for pat in _THINKING_BLOCK_PATTERNS:
+        out = re.sub(pat, "", out, flags=re.IGNORECASE)
+    return out
+
+
 def _log_thinking(raw: str, tag: str) -> None:
     if not raw:
         return
-    blocks = re.findall(r"<think>([\s\S]*?)</think>", raw)
-    for block in blocks:
-        block = block.strip()
-        if not block:
-            continue
-        lines = block.splitlines()
-        total = len(lines)
-        shown = lines[:40]
-        preview = "\n".join(f"  │ {l}" for l in shown)
-        suffix = f"\n  │ … ({total - 40} more lines)" if total > 40 else ""
-        log.info("  [%s] thinking (%d lines):\n%s%s", tag, total, preview, suffix)
+    logged = False
+    for pat in _THINKING_BLOCK_PATTERNS:
+        for block in re.findall(pat, raw, flags=re.IGNORECASE):
+            block = block.strip()
+            if not block:
+                continue
+            lines = block.splitlines()
+            total = len(lines)
+            shown = lines[:40]
+            preview = "\n".join(f"  │ {line}" for line in shown)
+            suffix = f"\n  │ … ({total - 40} more lines)" if total > 40 else ""
+            log.info("  [%s] thinking (%d lines):\n%s%s", tag, total, preview, suffix)
+            logged = True
+    if logged:
+        return
+    stripped = _strip_thinking_markers(raw).lstrip()
+    if not stripped:
+        return
+    # Models often emit prose / chain-of-thought before the JSON object.
+    json_starts = [i for i in (stripped.find("{"), stripped.find("[")) if i >= 0]
+    first_json = min(json_starts) if json_starts else -1
+    if first_json > 120:
+        preamble = stripped[:first_json].strip()
+        if len(preamble) < 80:
+            return
+        one = " ".join(preamble.split())
+        if len(one) > 1600:
+            one = one[:800] + " … " + one[-400:]
+        log.info(
+            "  [%s] text before JSON (%d chars; no thinking tags — preamble):\n  │ %s",
+            tag,
+            first_json,
+            one,
+        )
 
 
 def preview_unparsed_response(raw: str, max_chars: int = 6000) -> str:
     """Strip thinking blocks and truncate for logs when model output is not valid JSON."""
     if not raw:
         return "(empty response)"
-    text = re.sub(r"<think>[\s\S]*?</think>", "", raw).strip()
+    text = _strip_thinking_markers(raw).strip()
     if not text:
         return "(empty after stripping thinking blocks)"
     if len(text) <= max_chars:
@@ -153,7 +191,7 @@ def preview_unparsed_response(raw: str, max_chars: int = 6000) -> str:
 def extract_json(raw: str) -> dict | None:
     if not raw:
         return None
-    text = re.sub(r"<think>[\s\S]*?</think>", "", raw).strip()
+    text = _strip_thinking_markers(raw).strip()
     for pattern in [
         r"```(?:json)?\s*([\s\S]*?)```",
         r"(\{[\s\S]*\})",
