@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from orchestrator.tools import TOOL_REGISTRY, build_tools_prompt, execute_tool
+from orchestrator.tools import build_tools_prompt, execute_tool
 from orchestrator.tools._constants import IMPLEMENT_TOOLS, PLAN_TOOLS, REVIEW_TOOLS
 
 
@@ -25,17 +25,25 @@ class TestExecuteTool(unittest.TestCase):
         assert "# content" in result
 
     def test_handler_exception_returns_error_string(self):
-        with patch.dict(TOOL_REGISTRY, {"bad_tool": {
-            "description": "test",
-            "params": {},
-            "handler": lambda *a, **kw: 1 / 0,
-        }}):
+        with patch.dict(
+            "orchestrator.tools.dispatch.TOOL_REGISTRY",
+            {
+                "bad_tool": {
+                    "description": "test",
+                    "params": {},
+                    "handler": lambda *a, **kw: 1 / 0,
+                }
+            },
+            clear=False,
+        ):
             result = execute_tool("bad_tool", {}, self.work_dir)
         assert "Error" in result
 
 
 class TestBuildToolsPrompt(unittest.TestCase):
     def test_all_tools_included_by_default(self):
+        from orchestrator.tools.registry import TOOL_REGISTRY
+
         prompt = build_tools_prompt()
         for name in TOOL_REGISTRY:
             assert name in prompt

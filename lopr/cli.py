@@ -261,7 +261,7 @@ def main_tool(argv: list[str]) -> None:
     tool_args.update(_tool_cli_kv_pairs(ns.arg))
 
     out = execute_tool(ns.tool_name, tool_args, work_dir, ns.branch, ns.task_id)
-    print(out, end="" if out.endswith("\n") else "\n")
+    print(out.rstrip("\n"))
 
 
 def parse_orchestrator_args(argv: list[str] | None = None) -> OrchestratorCliConfig:
