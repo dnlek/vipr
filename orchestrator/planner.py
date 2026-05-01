@@ -21,7 +21,7 @@ Return ONLY a valid JSON object:
 }
 
 Rules:
-- "steps": REQUIRED — ordered checklist (about 3–15 strings). One discrete action per string,
+- "steps": REQUIRED — ordered checklist (about 3-15 strings). One discrete action per string,
   imperative mood, each line under 120 characters. Good examples: `Search repo for "oldname"`,
   `Replace string "oldname" with "newname" in code and config`,
   `Rename package directory oldname/ to newname/`, `Run linter`, `Run tests`,
@@ -29,6 +29,8 @@ Rules:
   description.
 - "files_to_touch": existing files that need modification — exact paths from the repo map only
   (do not invent paths). Keep small unless the task truly needs the whole repo.
+- Prefer **get_chunks** on those paths (optional chunk_type=ast for functions/classes) before
+  **get_code** — it returns indexed snippets + structure so you avoid inventing file contents.
 - "new_files": new paths to create; use [] if none.
 - "approach": optional headline only (at most ~15 words), or "" — never use this field for a
   paragraph; put detail in "steps" instead.
@@ -73,7 +75,11 @@ def plan_task(task: dict, repo_map: str) -> dict:
         {"role": "user", "content": user_msg},
     ]
     total_chars = sum(len(m["content"]) for m in messages)
-    log.info("  plan context: total≈%dtok | agent_tools=%s", total_chars // 4, config.AGENT_TOOLS_ENABLED)
+    log.info(
+        "  plan context: total≈%dtok | agent_tools=%s",
+        total_chars // 4,
+        config.AGENT_TOOLS_ENABLED,
+    )
 
     if config.AGENT_TOOLS_ENABLED:
         result = run_agent_loop(messages, work_dir=config.WORK_DIR, model=model, tag="plan")

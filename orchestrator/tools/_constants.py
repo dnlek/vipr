@@ -12,8 +12,14 @@ AGENT_LINTER_MSG_CHARS = 140
 LINTER_COMPACT_LINE_MAX = 160
 LINTER_COMPACT_MAX_ISSUES = 80
 
+# get_chunks planner tool: cap total rows and per-chunk text in the tool response
+GET_CHUNKS_DEFAULT_MAX = 60
+GET_CHUNKS_HARD_MAX = 200
+GET_CHUNKS_MAX_TEXT_PER_CHUNK = 6000
+
 PLAN_TOOLS = [
     "repo_map",
+    "get_chunks",
     "get_code",
     "get_function",
     "search_repo",

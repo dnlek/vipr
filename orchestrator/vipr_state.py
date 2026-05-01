@@ -23,7 +23,9 @@ import json
 import logging
 import sqlite3
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import requests
 import tiktoken
@@ -135,6 +137,147 @@ def _tiktoken_encoding() -> tiktoken.Encoding:
             continue
     msg = "tiktoken missing o200k_base and cl100k_base encodings"
     raise RuntimeError(msg)
+
+
+def _decode_token_span(
+    encoding: tiktoken.Encoding,
+    full_text: str,
+    start_tok: int,
+    end_tok: int,
+    *,
+    max_chars: int,
+) -> str:
+    """Decode ``full_text``[token ``start_tok``:``end_tok``], clamped to file bounds."""
+    tokens = encoding.encode(full_text)
+    n = len(tokens)
+    st = max(0, min(int(start_tok), n))
+    en = max(st, min(int(end_tok), n))
+    if st >= en:
+        return ""
+    out = encoding.decode(tokens[st:en])
+    if len(out) > max_chars:
+        half = max_chars // 2
+        out = (
+            f"{out[:half]}\n... [truncated — {len(out)} chars in chunk] ...\n{out[-half:]}"
+        )
+    return out
+
+
+def fetch_chunks_for_paths(
+    work_dir: Path,
+    paths: Sequence[str],
+    *,
+    chunk_type: str | None = None,
+    max_chunks: int = 60,
+    max_text_per_chunk: int = 6000,
+) -> dict[str, Any]:
+    """
+    Return indexed chunk rows plus **reconstructed text** from disk using tiktoken spans.
+
+    Keys: ``chunks`` (list of dicts), ``not_indexed`` (paths with no ``files`` row),
+    ``notes`` (human hints). Chunk dicts include ``path``, ``chunk_index``, offsets,
+    ``chunk_type``, optional AST fields, ``model``, and ``text``. Omits embedding BLOB.
+
+    If a file changed on disk since the last vipr sync, token spans may not match the
+    current file length; decoded ``text`` may be empty or partial.
+    """
+    work_dir = work_dir.resolve()
+    capped = max(1, min(int(max_chunks), 200))
+
+    seen: set[str] = set()
+    norm_paths: list[str] = []
+    for raw in paths:
+        p = str(raw).replace("\\", "/").strip().lstrip("./")
+        if not p or p in seen:
+            continue
+        seen.add(p)
+        norm_paths.append(p)
+
+    result: dict[str, Any] = {
+        "chunks": [],
+        "not_indexed": [],
+        "notes": [],
+    }
+    db_path = vipr_db_path(work_dir)
+    if not db_path.is_file():
+        result["notes"].append(
+            "No vipr index (.vipr/files.db). Sync the workspace index before using get_chunks.",
+        )
+        return result
+    if not norm_paths:
+        result["notes"].append("No file paths after normalization.")
+        return result
+
+    encoding = _tiktoken_encoding()
+    placeholders = ",".join("?" * len(norm_paths))
+    file_params: list[str] = list(norm_paths)
+
+    with sqlite3.connect(db_path) as conn:
+        cur = conn.execute(
+            f"SELECT path FROM files WHERE path IN ({placeholders})",
+            file_params,
+        )
+        have_files = {row[0] for row in cur.fetchall()}
+        for p in norm_paths:
+            if p not in have_files:
+                result["not_indexed"].append(p)
+
+        sql_parts = [
+            "SELECT f.path, c.chunk_index, c.start_offset, c.end_offset, c.chunk_type,",
+            "       c.ast_node_type, c.ast_node_name, c.ast_depth, c.model",
+            "FROM chunks c",
+            "JOIN files f ON f.id = c.file_id",
+            f"WHERE f.path IN ({placeholders})",
+        ]
+        params: list[Any] = list(norm_paths)
+        if chunk_type:
+            sql_parts.append("AND c.chunk_type = ?")
+            params.append(str(chunk_type))
+        sql_parts.append("ORDER BY f.path, c.chunk_index")
+        sql_parts.append("LIMIT ?")
+        params.append(capped)
+        cur = conn.execute("\n".join(sql_parts), params)
+        rows = cur.fetchall()
+
+    text_cache: dict[str, str] = {}
+    chunks_out: list[dict[str, Any]] = []
+    for row in rows:
+        path, chunk_index, start_off, end_off, ctype, ast_t, ast_n, ast_d, model = row
+        fp = work_dir / path
+        if path not in text_cache:
+            try:
+                text_cache[path] = fp.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text_cache[path] = ""
+        full = text_cache[path]
+        text = _decode_token_span(
+            encoding,
+            full,
+            int(start_off),
+            int(end_off),
+            max_chars=max_text_per_chunk,
+        )
+        chunks_out.append(
+            {
+                "path": path,
+                "chunk_index": int(chunk_index),
+                "start_offset": int(start_off),
+                "end_offset": int(end_off),
+                "chunk_type": str(ctype),
+                "ast_node_type": ast_t,
+                "ast_node_name": ast_n,
+                "ast_depth": ast_d,
+                "model": str(model),
+                "text": text,
+            }
+        )
+
+    result["chunks"] = chunks_out
+    if not chunks_out and not result["not_indexed"]:
+        result["notes"].append(
+            "No chunk rows for the given paths (files may be indexed but have no embeddings yet).",
+        )
+    return result
 
 
 def _embedding_vector_to_blob(vec: list[float]) -> bytes:
