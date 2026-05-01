@@ -105,8 +105,11 @@ PLAN_ENABLED: bool = True
 PLAN_MODEL: str = ""
 
 # Agentic tool-use loop (ReAct style) — opt-in
-AGENT_TOOLS_ENABLED: bool = False
+AGENT_TOOLS_ENABLED: bool = True
 AGENT_MAX_ROUNDS: int = 32
+# Stop ReAct loops that repeat the same tool+args (e.g. re-reading one file forever).
+AGENT_DUPLICATE_TOOL_STREAK_WARN: int = 3
+AGENT_DUPLICATE_TOOL_STREAK_ABORT: int = 8
 # Allow LLM to run arbitrary shell commands (gated separately for safety)
 AGENT_ALLOW_RUN_COMMAND: bool = False
 
