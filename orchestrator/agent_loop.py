@@ -62,13 +62,17 @@ def run_agent_loop(
                 preview_unparsed_response(raw or "", max_chars=2500),
             )
             history.append({"role": "assistant", "content": raw or ""})
-            history.append({
-                "role": "user",
-                "content": (
-                    'Reply with ONLY a JSON object: either a tool call '
-                    '{"tool": "name", "args": {...}} or the final output JSON.'
-                ),
-            })
+            retry = (
+                'Reply with ONLY a JSON object: either a tool call '
+                '{"tool": "name", "args": {...}} or the final output JSON.'
+            )
+            if tag == "implement":
+                retry += (
+                    " For implement: final JSON must use keys new_files and/or edits only — "
+                    "no markdown code fences, no prose, no rewritten full modules unless the path "
+                    "is genuinely new."
+                )
+            history.append({"role": "user", "content": retry})
             continue
 
         if isinstance(parsed, dict) and "tool" in parsed:
@@ -78,6 +82,10 @@ def run_agent_loop(
                 tool_args = {}
 
             _progress.tool_event(_progress.format_tool_label(tool_name, tool_args))
+            arg_preview = repr(tool_args)
+            if len(arg_preview) > 400:
+                arg_preview = arg_preview[:400] + "…"
+            log.info("  [%s] tool call → %s args=%s", tag, tool_name, arg_preview)
             result = execute_tool(tool_name, tool_args, work_dir, branch, task_id)
             if len(result) > _MAX_TOOL_OUTPUT_CHARS:
                 half = _MAX_TOOL_OUTPUT_CHARS // 2
@@ -90,7 +98,20 @@ def run_agent_loop(
             })
             continue
 
-        log.info("  [%s] final output at round %d", tag, round_num)
+        if isinstance(parsed, dict):
+            keys = list(parsed.keys())
+            log.info("  [%s] final output at round %d keys=%s", tag, round_num, keys)
+            if "new_files" in parsed or "edits" in parsed:
+                n_n = len(parsed.get("new_files") or [])
+                n_e = len(parsed.get("edits") or [])
+                log.info(
+                    "  [%s] implementation payload: new_files=%d edits=%d",
+                    tag,
+                    n_n,
+                    n_e,
+                )
+        else:
+            log.info("  [%s] final output at round %d (non-dict)", tag, round_num)
         return parsed
 
     log.warning("  [%s] max rounds (%d) reached without final output", tag, effective_max)

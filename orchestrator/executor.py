@@ -308,8 +308,32 @@ def write_files(files: list[dict]) -> None:
     for f in files:
         path = config.WORK_DIR / f["path"]
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f["content"], encoding="utf-8")
-        log.info("  wrote %s (%d chars)", f["path"], len(f["content"]))
+        content = f["content"]
+        path.write_text(content, encoding="utf-8")
+        nlines = len(content.splitlines())
+        log.info("  wrote %s (new file, %d lines, %d chars)", f["path"], nlines, len(content))
+
+
+def log_git_diff_stat(work_dir: Path, *, max_chars: int = 4000) -> None:
+    """Log `git diff --stat` for unstaged changes (compact overview of edits)."""
+    try:
+        res = subprocess.run(
+            [config.GIT_CMD, "diff", "--stat"],
+            cwd=work_dir,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    if res.returncode != 0:
+        return
+    out = (res.stdout or "").strip()
+    if not out:
+        return
+    if len(out) > max_chars:
+        out = out[: max_chars - 24] + "\n… (diff stat truncated)"
+    log.info("  git diff --stat:\n%s", out)
 
 
 def merge_files(base: list[dict], updates: list[dict]) -> list[dict]:

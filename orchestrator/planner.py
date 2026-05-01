@@ -22,9 +22,11 @@ Return ONLY a valid JSON object:
 
 Rules:
 - "files_to_touch": existing files that need modification — use exact paths from the repo map
+  (same spelling as listed, e.g. lopr/… vs orchestrator/… — do not invent paths).
 - "new_files": new files to create — may be empty list
 - "approach": one clear sentence describing HOW to implement this
-- List only files directly relevant to this task; omit everything else
+- List only files directly relevant to this task; keep the list small (order-of-ten files),
+  not the whole repo, unless the task truly requires touching every file.
 """
 
 _EMPTY_PLAN: dict = {

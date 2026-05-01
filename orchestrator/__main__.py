@@ -3,6 +3,7 @@ import logging
 import os
 import signal
 import sys
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from .executor import (
     filter_failures_lint_to_touched,
     filter_gitignored,
     get_diff,
+    log_git_diff_stat,
     merge_files,
     run_tools,
     squash_branch_commits,
@@ -60,6 +62,13 @@ Task priority:
 - Do not spend the cycle on unrelated style or lint preferences unless the task explicitly says so.
 
 Output rules:
+- If a path already exists in the repo (or appears in the file list / repo map), you MUST use
+  "edits" with search/replace blocks — never put that path under "new_files". Full-file
+  "new_files" overwrites for existing modules are wrong for renames/refactors and will break the tree.
+- For renames (packages, dirs, imports, strings): use many small "edits" across the right files;
+  do not invent a replacement implementation of an unrelated module.
+- On the final turn, respond with ONLY the JSON object — no preamble, no markdown fences, no
+  prose before or after the JSON.
 - Files that do NOT yet exist → "new_files" with full content.
 - Files that already exist (visible in the repo map) → "edits" with search/replace blocks.
   * "search" MUST be an EXACT verbatim substring copied from the current file content.
@@ -243,6 +252,12 @@ def implement(task: dict) -> dict:
 
     # Load full content only for files the planner identified + any explicitly listed in task.
     files_to_load: list[str] = list(plan["files_to_touch"])
+    if len(files_to_load) > 25:
+        log.warning(
+            "Planner listed %d files for full-body context — very large prompts increase "
+            "wrong-file edits and cost; prefer a smaller files_to_touch for focused tasks.",
+            len(files_to_load),
+        )
     for fp in task.get("files", []):
         if fp not in files_to_load:
             files_to_load.append(fp)
@@ -340,6 +355,23 @@ def implement(task: dict) -> dict:
         "  implement result: %d new file(s), %d edit(s) — %s",
         len(result.get("new_files", [])), len(result.get("edits", [])), result.get("summary", ""),
     )
+    _nf = result.get("new_files") or []
+    _ed = result.get("edits") or []
+    if _nf:
+        paths = [str(f.get("path", "")) for f in _nf if isinstance(f, dict)]
+        tail = f" …(+{len(paths) - 24} more)" if len(paths) > 24 else ""
+        log.info("  implement new_files paths: %s%s", ", ".join(paths[:24]), tail)
+    if _ed:
+        c = Counter(str(e.get("path", "")) for e in _ed if isinstance(e, dict) and e.get("path"))
+        parts = [f"{p}×{n}" for p, n in sorted(c.items(), key=lambda x: (-x[1], x[0]))[:24]]
+        etail = f" …({len(c) - 24} more paths)" if len(c) > 24 else ""
+        log.info(
+            "  implement edits: %d block(s) over %d path(s) — %s%s",
+            len(_ed),
+            len(c),
+            ", ".join(parts),
+            etail,
+        )
     return result
 
 
@@ -577,6 +609,8 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
             if still_failed:
                 log.warning("Could not apply %d edit(s) after LLM retry", len(still_failed))
 
+        log_git_diff_stat(config.WORK_DIR)
+
         # Refresh current_files so apply_fixes in the next cycle sees up-to-date content
         def _refresh_edits(edits: list[dict]) -> list[dict]:
             return [
@@ -649,6 +683,7 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
             if fix_failed:
                 corrected = retry_edits_with_llm(fix_failed, config.WORK_DIR)
                 apply_edits(corrected, config.WORK_DIR)
+            log_git_diff_stat(config.WORK_DIR)
             current_files = merge_files(current_files, fix_new + _refresh_edits(fix_edits))
             for fp in (
                 [f["path"] for f in fix_new if f["path"].endswith(".py")]

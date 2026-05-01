@@ -10,6 +10,22 @@ log = logging.getLogger(__name__)
 _FUZZY_MAX_SEARCH_LEN = 500
 _FUZZY_CUTOFF = 0.85
 
+
+def line_change_stats(before: str, after: str) -> tuple[int, int]:
+    """Approximate (lines_added, lines_removed) from full-file before/after text."""
+    a, b = before.splitlines(), after.splitlines()
+    sm = difflib.SequenceMatcher(a=a, b=b)
+    added = removed = 0
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            continue
+        if tag in ("replace", "delete"):
+            removed += i2 - i1
+        if tag in ("replace", "insert"):
+            added += j2 - j1
+    return added, removed
+
+
 EDIT_RETRY_SYSTEM = """\
 You are a code editor. Search strings failed to match in their target files.
 For each failed edit, provide a corrected search string that is an EXACT verbatim substring of the file.
@@ -35,6 +51,7 @@ Rules:
 
 def apply_edits(edits: list[dict], work_dir: Path) -> list[dict]:
     failed: list[dict] = []
+    first_snapshot: dict[str, str] = {}
     for edit in edits:
         path = work_dir / edit["path"]
         search: str = edit["search"]
@@ -45,9 +62,21 @@ def apply_edits(edits: list[dict], work_dir: Path) -> list[dict]:
             failed.append(edit)
             continue
 
+        rel = edit["path"]
+        if rel not in first_snapshot:
+            first_snapshot[rel] = path.read_text(encoding="utf-8")
+
+        n_search = len(search.splitlines()) if search else 0
+        n_replace = len(replace.splitlines()) if replace else 0
+
         # 1. Exact match
         if _apply_exact(path, search, replace):
-            log.info("  edit applied (exact): %s", edit["path"])
+            log.info(
+                "  edit applied (exact): %s (replaced block ~%d→%d lines)",
+                rel,
+                n_search,
+                n_replace,
+            )
             continue
 
         content = path.read_text(encoding="utf-8")
@@ -56,7 +85,12 @@ def apply_edits(edits: list[dict], work_dir: Path) -> list[dict]:
         actual = _normalized_match(content, search)
         if actual is not None:
             path.write_text(content.replace(actual, replace, 1), encoding="utf-8")
-            log.info("  edit applied (normalized): %s", edit["path"])
+            log.info(
+                "  edit applied (normalized): %s (replaced block ~%d→%d lines)",
+                rel,
+                n_search,
+                n_replace,
+            )
             continue
 
         # 3. Fuzzy match (skip for large search blocks — LLM retry handles those better)
@@ -64,11 +98,25 @@ def apply_edits(edits: list[dict], work_dir: Path) -> list[dict]:
             actual = _fuzzy_match(content, search)
             if actual is not None:
                 path.write_text(content.replace(actual, replace, 1), encoding="utf-8")
-                log.info("  edit applied (fuzzy): %s", edit["path"])
+                log.info(
+                    "  edit applied (fuzzy): %s (replaced block ~%d→%d lines)",
+                    rel,
+                    n_search,
+                    n_replace,
+                )
                 continue
 
         log.warning("  edit failed (no match): %s — search: %r...", edit["path"], search[:80])
         failed.append(edit)
+
+    for rel, before in first_snapshot.items():
+        p = work_dir / rel
+        if not p.exists():
+            continue
+        after = p.read_text(encoding="utf-8")
+        if before != after:
+            added, removed = line_change_stats(before, after)
+            log.info("  file delta %s +%d -%d lines (after applied edits)", rel, added, removed)
 
     return failed
 
