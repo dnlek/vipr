@@ -1,4 +1,4 @@
-# lopr
+# Viper
 
 LLM-powered autonomous PR agent. Fetches open GitHub issues, plans and implements each one as a branch, runs reviewers, iterates on feedback, and opens a PR — all without human intervention.
 
