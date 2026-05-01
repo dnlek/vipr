@@ -99,7 +99,7 @@ Each task PR targets the base branch directly. No session branch is created.
 | `--no-detect` | Skip project stack auto-detection |
 | `--no-plan` | Skip the planning pass before implementation |
 | `--no-index` | Skip semantic project index (use BM25 + full doc context) |
-| `--agent-tools` | Enable ReAct tool-use loop for all phases |
+| `--no-agent-tools` | Disable ReAct file-read/search tool loop (on by default) |
 | `--agent-max-rounds INT` | Max tool-use rounds per phase (default: 8) |
 | `--allow-run-command` | Allow LLM to run arbitrary shell commands via `run_command` tool |
 

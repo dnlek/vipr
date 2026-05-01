@@ -36,7 +36,7 @@ Listed in priority order by quality impact.
   `get_code`, `get_function`, `get_lines`, `search_file`, `search_repo`,
   `run_command` (gated by `allow_run_command`), `run_tests`, `run_linter`.
   Tool subsets per phase: plan (read-only), implement (all), review (read-only).
-  Enable with `--agent-tools` or `[agent] tools_enabled = true`. Tune with
+  On by default; disable with `--no-agent-tools` or `[agent] tools_enabled = false`. Tune with
   `--agent-max-rounds` / `[agent] max_rounds`. 32 unit tests in `tests/test_tools.py`.
 - **Project auto-detection** — `orchestrator/autodetect.py` scans the work directory
   and immediate subdirectories on startup. Detects Python (uv/poetry/pipenv/pip),

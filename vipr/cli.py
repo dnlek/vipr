@@ -97,9 +97,14 @@ def _add_orchestrator_shared_arguments(parser: argparse.ArgumentParser) -> None:
         help="Ollama model for planning (default: same as --model)",
     )
     parser.add_argument(
-        "--agent-tools",
-        action="store_true",
-        help="Enable ReAct tool-use loop for all phases (always on for lopr ask)",
+        "--no-agent-tools",
+        action="store_false",
+        dest="agent_tools",
+        default=True,
+        help=(
+            "Disable ReAct file-read/search tool loop (single-shot model calls per phase). "
+            "On by default; always on for `vipr ask`."
+        ),
     )
     parser.add_argument(
         "--agent-max-rounds",

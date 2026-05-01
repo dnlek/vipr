@@ -1348,7 +1348,11 @@ def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
     config.PLAN_MODEL = cli_cfg.plan_model or cfg.get("models", {}).get("plan", "")
     config.EMBED_MODEL = cfg.get("models", {}).get("embed", config.EMBED_MODEL)
     agent_cfg = cfg.get("agent", {})
-    config.AGENT_TOOLS_ENABLED = cli_cfg.agent_tools or agent_cfg.get("tools_enabled", False)
+    config.AGENT_TOOLS_ENABLED = cli_cfg.agent_tools
+    if "tools_enabled" in agent_cfg:
+        config.AGENT_TOOLS_ENABLED = config.AGENT_TOOLS_ENABLED and bool(
+            agent_cfg["tools_enabled"]
+        )
     if cli_cfg.agent_max_rounds is not None:
         config.AGENT_MAX_ROUNDS = cli_cfg.agent_max_rounds
     elif "max_rounds" in agent_cfg:
@@ -1455,8 +1459,9 @@ def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
     if cli_cfg.ask:
         if not config.AGENT_TOOLS_ENABLED:
             log.error(
-                "Ask mode requires agent tools (ReAct loop). Use `lopr ask …` "
-                "or pass --agent-tools if invoking the orchestrator API directly."
+                "Ask mode requires agent tools (ReAct loop). Use `vipr ask …` "
+                "or ensure agent tools are not disabled (--no-agent-tools / "
+                "[agent] tools_enabled)."
             )
             sys.exit(1)
         run_ask_qa(tasks)
