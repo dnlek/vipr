@@ -840,6 +840,7 @@ ON CONFLICT(path) DO UPDATE SET
                     upsert_sql,
                     (rel, digest, int(st.st_size), float(st.st_mtime), None),
                 )
+                conn.commit()
                 written += 1
                 continue
 
@@ -873,12 +874,16 @@ ON CONFLICT(path) DO UPDATE SET
                     ).fetchone()
                     if row is not None:
                         conn.execute("DELETE FROM chunks WHERE file_id = ?", (row[0],))
+                    conn.commit()
                 except sqlite3.Error:
                     log.debug("vipr index: chunk cleanup after embed failure", exc_info=True)
+                    try:
+                        conn.rollback()
+                    except sqlite3.Error:
+                        pass
                 continue
 
             try:
-                conn.execute("BEGIN")
                 conn.execute(
                     upsert_sql,
                     (
