@@ -114,6 +114,9 @@ AGENT_ALLOW_RUN_COMMAND: bool = False
 # Set to 0 to disable splitting.
 MAX_EDIT_SEARCH_LINES: int = 15
 
+# Repo map: max paths after reference sort (before _MAP_CHAR_LIMIT trim).
+MAX_REPO_MAP_FILES: int = 80
+
 GIT_ENABLED: bool = True
 GH_ENABLED: bool = True
 

@@ -62,6 +62,9 @@ Task priority:
 - Do not spend the cycle on unrelated style or lint preferences unless the task explicitly says so.
 
 Output rules:
+- The prompt does NOT include full file bodies. Read and search code with your tools (get_code,
+  get_lines, search_file, search_repo) before proposing edits; copy verbatim search strings from
+  tool output.
 - If a path already exists in the repo (or appears in the file list / repo map), you MUST use
   "edits" with search/replace blocks — never put that path under "new_files". Full-file
   "new_files" overwrites for existing modules are wrong for renames/refactors and will break the tree.
@@ -250,29 +253,34 @@ def implement(task: dict) -> dict:
     # The plan's file list drives targeted file content loading, keeping context small.
     plan = plan_task(task, repo_map)
 
-    # Load full content only for files the planner identified + any explicitly listed in task.
-    files_to_load: list[str] = list(plan["files_to_touch"])
-    if len(files_to_load) > 25:
-        log.warning(
-            "Planner listed %d files for full-body context — very large prompts increase "
-            "wrong-file edits and cost; prefer a smaller files_to_touch for focused tasks.",
-            len(files_to_load),
+    # Paths to focus (no full bodies — implement uses tools to read files).
+    explicit = list(dict.fromkeys(fp for fp in (task.get("files") or []) if fp))
+    planned = list(dict.fromkeys(fp for fp in (plan["files_to_touch"] or []) if fp))
+    files_to_load = explicit + [p for p in planned if p not in set(explicit)]
+
+    path_lines: list[str] = []
+    for fp in files_to_load:
+        exists = (config.WORK_DIR / fp).exists()
+        path_lines.append(f"  - {fp}" + ("" if exists else "  (not on disk yet — new_files if needed)"))
+
+    paths_section = ""
+    if path_lines:
+        paths_section = (
+            "\n\nPlanner / task paths to consider (read contents with get_code, get_lines, "
+            "search_file, or search_repo — file bodies are NOT inlined here):\n"
+            + "\n".join(path_lines[:200])
+            + ("\n  … (paths truncated)" if len(path_lines) > 200 else "")
         )
-    for fp in task.get("files", []):
-        if fp not in files_to_load:
-            files_to_load.append(fp)
 
     context_blocks = ""
-    for fp in files_to_load:
-        p = config.WORK_DIR / fp
-        if p.exists():
-            context_blocks += f"\n\n--- {fp} (existing) ---\n{p.read_text(encoding='utf-8')}"
 
     user_msg = f"Task: {task['title']}\n\n{task['description']}"
     if plan["approach"]:
         user_msg += f"\n\nApproach: {plan['approach']}"
     if plan["notes"]:
         user_msg += f"\nNotes: {plan['notes']}"
+    if paths_section:
+        user_msg += paths_section
     if plan["new_files"]:
         user_msg += f"\nNew files to create: {', '.join(plan['new_files'])}"
     if config.PROJECT_PROFILE is not None:
@@ -281,8 +289,15 @@ def implement(task: dict) -> dict:
             user_msg += f"\n\n{profile_ctx}"
     if repo_map:
         user_msg += f"\n\n{repo_map}"
-    if context_blocks:
-        user_msg += f"\n\nFile content (use verbatim for search strings):{context_blocks}"
+    if not config.AGENT_TOOLS_ENABLED:
+        user_msg += (
+            "\n\nNote: Agent file tools are disabled — full files are still not inlined. "
+            "You only have the repo map and path list above; enable agent tools for reliable "
+            "reads/edits."
+        )
+        log.warning(
+            "implement: AGENT_TOOLS_ENABLED=false — no inlined bodies and no get_code/search tools"
+        )
     if config.PROJECT_CONTEXT:
         user_msg = (
             f"PROJECT ARCHITECTURE AND CONSTRAINTS (read carefully and follow strictly):\n"
@@ -298,7 +313,10 @@ def implement(task: dict) -> dict:
             + build_tools_prompt(IMPLEMENT_TOOLS)
         )
     else:
-        impl_system = IMPL_SYSTEM
+        impl_system = IMPL_SYSTEM + (
+            "\n\nNo file-read tools are available — you must rely on the repo map and path list "
+            "only; keep edits minimal and well-scoped."
+        )
 
     messages = [
         {"role": "system", "content": impl_system},
@@ -306,23 +324,25 @@ def implement(task: dict) -> dict:
     ]
     total_chars = sum(len(m["content"]) for m in messages)
     log.info(
-        "  context: repo_map=%dch | file_ctx=%dch | proj_ctx=%dch | total≈%dtok | agent_tools=%s",
-        len(repo_map), len(context_blocks), len(config.PROJECT_CONTEXT), total_chars // 4,
+        "  context: repo_map=%dch | path_hints=%dch | proj_ctx=%dch | total≈%dtok | agent_tools=%s",
+        len(repo_map),
+        len(paths_section),
+        len(config.PROJECT_CONTEXT),
+        total_chars // 4,
         config.AGENT_TOOLS_ENABLED,
     )
 
     from . import progress as _prog
 
-    _paths_with_body = [fp for fp in files_to_load if (config.WORK_DIR / fp).exists()]
     _prog.phase_detail(
-        f"Prompt includes repo map ({len(repo_map):,} ch) and "
-        f"{len(_paths_with_body)} file body/bodies ({len(context_blocks):,} ch from files)"
+        f"Prompt: repo map ({len(repo_map):,} ch), {len(files_to_load)} path hint(s) "
+        f"({len(paths_section):,} ch) — no full file bodies inlined"
     )
-    if _paths_with_body:
-        _prev = ", ".join(_paths_with_body[:25])
-        if len(_paths_with_body) > 25:
-            _prev += f", … +{len(_paths_with_body) - 25} more"
-        _prog.phase_detail(f"Files read into this prompt: {_prev}")
+    if files_to_load:
+        _prev = ", ".join(files_to_load[:30])
+        if len(files_to_load) > 30:
+            _prev += f", … +{len(files_to_load) - 30} more"
+        _prog.phase_detail(f"Planner/task paths (use tools to read): {_prev}")
     if config.AGENT_TOOLS_ENABLED:
         _prog.phase_detail("Agent tools on — each tool call prints as ↳ during implement")
     else:

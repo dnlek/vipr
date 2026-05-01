@@ -7,6 +7,8 @@ import logging
 import subprocess
 from pathlib import Path
 
+from . import config
+
 log = logging.getLogger(__name__)
 
 _SKIP_DIRS = {"__pycache__", ".venv", "venv", "node_modules", ".git", ".tox", "dist", "build"}
@@ -27,14 +29,19 @@ def build_repo_map(work_dir: Path) -> str:
             ref_counts[target] = ref_counts.get(target, 0) + 1
 
     ordered = sorted(py_files, key=lambda p: (-ref_counts.get(p, 0), p))
+    omitted_rank = 0
+    max_paths = int(getattr(config, "MAX_REPO_MAP_FILES", 80) or 80)
+    if len(ordered) > max_paths:
+        omitted_rank = len(ordered) - max_paths
+        ordered = ordered[:max_paths]
 
     lines: list[str] = []
     total_chars = 0
-    omitted = 0
+    omitted_char = 0
     for rel_path in ordered:
         sep = 1 if lines else 0
         if total_chars + sep + len(rel_path) > _MAP_CHAR_LIMIT:
-            omitted += 1
+            omitted_char += 1
             continue
         lines.append(rel_path)
         total_chars += sep + len(rel_path)
@@ -42,8 +49,13 @@ def build_repo_map(work_dir: Path) -> str:
     if not lines:
         return ""
     body = "\n".join(lines)
-    if omitted:
-        body += f"\n... ({omitted} more file(s) omitted)"
+    tail: list[str] = []
+    if omitted_char:
+        tail.append(f"{omitted_char} more path(s) omitted (char budget)")
+    if omitted_rank:
+        tail.append(f"{omitted_rank} lower-ranked path(s) not listed (MAX_REPO_MAP_FILES)")
+    if tail:
+        body += "\n... (" + "; ".join(tail) + ")"
     return (
         "## Repo Map\n"
         "(Python files, most referenced by other project files first — "

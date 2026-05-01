@@ -3,7 +3,9 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from orchestrator import config
 from orchestrator.repo_map import build_repo_map
 
 
@@ -35,3 +37,14 @@ class TestRepoMap(unittest.TestCase):
             # pkg/b.py referenced from pkg/a.py and root_import.py
             assert lines[0] == "pkg/b.py", lines
             assert "pkg/a.py" in lines and "root_import.py" in lines
+
+    def test_max_repo_map_files_cap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for i in range(6):
+                (root / f"f{i}.py").write_text("pass\n")
+            with patch.object(config, "MAX_REPO_MAP_FILES", 3):
+                m = build_repo_map(root)
+            lines = [ln for ln in m.splitlines() if ln.endswith(".py")]
+            assert len(lines) == 3
+            assert "MAX_REPO_MAP_FILES" in m or "lower-ranked" in m
