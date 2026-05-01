@@ -99,7 +99,7 @@ def gh_create_or_get_pr(branch: str, base_branch: str, task: dict) -> tuple[int,
     body = (
         f"{task.get('description', task['title'])}"
         f"{close_ref}\n\n"
-        f"---\n*Automated by lopr orchestrator — model: {config.MODEL}*"
+        f"---\n*Automated by VIPR orchestrator — model: {config.MODEL}*"
     )
 
     result = gh_run(
@@ -185,7 +185,7 @@ def gh_fetch_pr_comments(pr_number: int) -> str:
 _LOPR_BOT_MARKERS = [
     "**Score:**",
     "**Verdict:**",
-    "Automated by lopr orchestrator",
+    "Automated by VIPR orchestrator",
     "### Cycle ",
     "## ✅ PR Approved",
     "## ⚠️ Max cycles reached",

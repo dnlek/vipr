@@ -2,5 +2,6 @@ agent.log
 reviews/
 __pycache__/
 orchestrator/__pycache__/
+vipr.egg-info/
 lopr.egg-info/
 .vipr/

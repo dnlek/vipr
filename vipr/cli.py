@@ -38,7 +38,8 @@ def main_legacy(argv=None):
     run_tasks(config, tasks)
 
 
-def build_orchestrator_arg_parser() -> argparse.ArgumentParser:
+def _add_orchestrator_shared_arguments(parser: argparse.ArgumentParser) -> None:
+    """Flags shared by main ``lopr`` and ``lopr ask``."""
     from orchestrator.config import (
         AGENT_MAX_ROUNDS,
         DEFAULT_MAX_CYCLES,
@@ -46,41 +47,6 @@ def build_orchestrator_arg_parser() -> argparse.ArgumentParser:
         DEFAULT_THRESHOLD,
     )
 
-    parser = argparse.ArgumentParser(
-        description="Lopr Orchestrator",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Task sources (in priority order):
-  --tasks FILE     load from a JSON file
-  (none)           fetch open issues from GitHub via gh CLI
-
-Git/gh aliases:
-  --git-cmd git.dnl_key   use a non-standard git binary
-  --gh-cmd  gh.dnl        use a non-standard gh binary
-
-Per-project config (.vipr.toml in work-dir or tasks-file dir):
-  [commands]
-  git = "git.dnl_key"
-  gh  = "gh.dnl"
-  [github]
-  owner         = "myorg"
-  repo          = "myrepo"
-  issue_labels  = ["ai-task"]
-  issue_state   = "open"
-
-Scoring: each reviewer gives 0-10 (0=no issues, 10=critical).
-PR approved when mean per-reviewer score <= --threshold (default 3.0).
-
-Debug one agent tool (short output on stdout):
-  lopr tool TOOL_NAME --help
-  lopr tool run_linter          # uses [cycle].tools or auto-detected lint from the repo
-  lopr tool run_tests           # same for tests
-
-Ask a question (tools + answer printed to stdout):
-  lopr ask how does logging work in this repo
-  lopr --ask --agent-tools --task "What does X do?"
-        """,
-    )
     parser.add_argument("--work-dir", default=".", help="Working directory")
     parser.add_argument("--tasks", type=Path, default=None, help="Path to tasks JSON file")
     parser.add_argument("--base-branch", default="main", help="Git base branch (default: main)")
@@ -133,7 +99,7 @@ Ask a question (tools + answer printed to stdout):
     parser.add_argument(
         "--agent-tools",
         action="store_true",
-        help="Enable ReAct tool-use loop for all phases",
+        help="Enable ReAct tool-use loop for all phases (always on for lopr ask)",
     )
     parser.add_argument(
         "--agent-max-rounds",
@@ -181,14 +147,75 @@ Ask a question (tools + answer printed to stdout):
         choices=["open", "closed", "all"],
         help="GitHub issue state to fetch (default: open)",
     )
+
+
+def build_orchestrator_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Vipr",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Task sources (in priority order):
+  --tasks FILE     load from a JSON file
+  (none)           fetch open issues from GitHub via gh CLI
+
+Git/gh aliases:
+  --git-cmd git.dnl_key   use a non-standard git binary
+  --gh-cmd  gh.dnl        use a non-standard gh binary
+
+Per-project config (.vipr.toml in work-dir or tasks-file dir):
+  [commands]
+  git = "git.dnl_key"
+  gh  = "gh.dnl"
+  [github]
+  owner         = "myorg"
+  repo          = "myrepo"
+  issue_labels  = ["ai-task"]
+  issue_state   = "open"
+
+Scoring: each reviewer gives 0-10 (0=no issues, 10=critical).
+PR approved when mean per-reviewer score <= --threshold (default 3.0).
+
+Debug one agent tool (short output on stdout):
+  lopr tool TOOL_NAME --help
+  lopr tool run_linter          # uses [cycle].tools or auto-detected lint from the repo
+  lopr tool run_tests           # same for tests
+
+Q&A (answer printed to stdout):
+  lopr ask how does logging work in this repo
+  lopr ask --tasks questions.json
+        """,
+    )
+    _add_orchestrator_shared_arguments(parser)
     parser.add_argument("--task", help="Task to work on next", nargs="+")
-    parser.add_argument(
-        "--ask",
-        action="store_true",
-        help=(
-            "Q&A mode: repo read/search tools; prints the model's \"answer\" to stdout. "
-            "Requires --agent-tools. Use with --task \"...\", a tasks JSON file, or GitHub issues."
+    return parser
+
+
+def build_ask_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="lopr ask",
+        description=(
+            "Answer questions about the repository using read/search tools; "
+            "prints the model answer to stdout."
         ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Task source (same as main lopr):
+  WORDS …          one inline question
+  --tasks FILE     one answer per task in the JSON file
+  (neither)        fetch GitHub issues (unless --no-gh)
+
+Examples:
+  lopr ask what CLI flags exist
+  lopr ask --model llama3.2 --work-dir ~/proj how is logging configured
+  lopr ask --tasks my-questions.json --only id1 id2
+        """,
+    )
+    _add_orchestrator_shared_arguments(parser)
+    parser.add_argument(
+        "ask",
+        nargs="*",
+        metavar="WORD",
+        help="Question words (omit if using --tasks or GitHub issues)",
     )
     return parser
 
@@ -306,12 +333,17 @@ def main_tool(argv: list[str]) -> None:
     print(out.rstrip("\n"))
 
 
-def parse_orchestrator_args(argv: list[str] | None = None) -> OrchestratorCliConfig:
-    ns = build_orchestrator_arg_parser().parse_args(argv)
-
+def _orchestrator_config_from_namespace(
+    ns: argparse.Namespace,
+    *,
+    ask: bool,
+    inline_tasks: tuple[str, ...] | None,
+    agent_tools: bool | None = None,
+) -> OrchestratorCliConfig:
     def tup(x: list[str] | None) -> tuple[str, ...] | None:
         return tuple(x) if x else None
 
+    effective_agent_tools = ns.agent_tools if agent_tools is None else agent_tools
     return OrchestratorCliConfig(
         work_dir=Path(ns.work_dir).resolve(),
         tasks=ns.tasks,
@@ -329,7 +361,7 @@ def parse_orchestrator_args(argv: list[str] | None = None) -> OrchestratorCliCon
         no_gh=ns.no_gh,
         no_git=ns.no_git,
         plan_model=ns.plan_model,
-        agent_tools=ns.agent_tools,
+        agent_tools=effective_agent_tools,
         agent_max_rounds=ns.agent_max_rounds,
         allow_run_command=ns.allow_run_command,
         no_index=ns.no_index,
@@ -340,8 +372,44 @@ def parse_orchestrator_args(argv: list[str] | None = None) -> OrchestratorCliCon
         github_repo=ns.github_repo,
         issue_labels=tup(ns.issue_labels),
         issue_state=ns.issue_state,
-        inline_tasks=tup(ns.task),
-        ask=bool(ns.ask),
+        inline_tasks=inline_tasks,
+        ask=ask,
+    )
+
+
+def parse_orchestrator_args(argv: list[str] | None = None) -> OrchestratorCliConfig:
+    ns = build_orchestrator_arg_parser().parse_args(argv)
+
+    def tup_task(x: list[str] | None) -> tuple[str, ...] | None:
+        return tuple(x) if x else None
+
+    return _orchestrator_config_from_namespace(
+        ns,
+        ask=False,
+        inline_tasks=tup_task(ns.task),
+        agent_tools=None,
+    )
+
+
+def parse_ask_args(argv: list[str] | None = None) -> OrchestratorCliConfig:
+    ns = build_ask_arg_parser().parse_args(argv)
+    has_question = bool(ns.ask)
+    has_tasks = ns.tasks is not None
+    if not has_question and not has_tasks and ns.no_gh:
+        print(
+            "lopr ask: give question WORDS, or --tasks FILE, or omit --no-gh for GitHub issues.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+    def tup_q(words: list[str]) -> tuple[str, ...] | None:
+        return tuple(words) if words else None
+
+    return _orchestrator_config_from_namespace(
+        ns,
+        ask=True,
+        inline_tasks=tup_q(ns.ask),
+        agent_tools=True,
     )
 
 
@@ -353,17 +421,9 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     if argv_list and argv_list[0] == "ask":
-        rest = argv_list[1:]
-        if not rest:
-            print(
-                "Usage: lopr ask <words...>   (same as --ask --agent-tools --task <words...>)",
-                file=sys.stderr,
-            )
-            sys.exit(2)
-        synthetic = ["--ask", "--agent-tools", "--task", *rest]
         from orchestrator.__main__ import run_orchestrator
 
-        run_orchestrator(parse_orchestrator_args(synthetic))
+        run_orchestrator(parse_ask_args(argv_list[1:]))
         return
 
     from orchestrator.__main__ import run_orchestrator

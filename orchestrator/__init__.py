@@ -1,5 +1,5 @@
 """
-Lopr orchestrator package.
+VIPR orchestrator package.
 
 Public API re-exported from submodules for backward compatibility.
 """

@@ -1,5 +1,5 @@
 [project]
-name = "lopr"
+name = "vipr"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
@@ -9,7 +9,7 @@ dependencies = [
 ]
 
 [project.scripts]
-lopr = "vipr.cli:main"
+vipr = "vipr.cli:main"
 
 [tool.pytest.ini_options]
 addopts = "-v"

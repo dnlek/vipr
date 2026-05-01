@@ -37,7 +37,7 @@ PLAN_TOOLS = [
     "search_file",
     "move_path",
 ]
-# Read-heavy tools for `lopr --ask` / Q&A (no tests/linter/run_command)
+# Read-heavy tools for `lopr ask` / Q&A (no tests/linter/run_command)
 ASK_TOOLS = [
     "repo_map",
     "get_chunk_text",

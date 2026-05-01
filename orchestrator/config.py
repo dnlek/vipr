@@ -126,10 +126,54 @@ GIT_ENABLED: bool = True
 GH_ENABLED: bool = True
 
 
+def user_vipr_config_path() -> Path:
+    """Global defaults: ``~/.vipr/config.toml`` (optional)."""
+    return Path.home() / ".vipr" / "config.toml"
+
+
+def _deep_merge_dict(base: dict, overlay: dict) -> dict:
+    """Merge *overlay* into *base*; nested tables merge, scalars and lists are replaced."""
+    out = dict(base)
+    for key, val in overlay.items():
+        if key in out and isinstance(out[key], dict) and isinstance(val, dict):
+            out[key] = _deep_merge_dict(out[key], val)
+        else:
+            out[key] = val
+    return out
+
+
 def load_config_file(search_dirs: list[Path]) -> dict:
+    """
+    Load and merge TOML config: user file first, then each ``.vipr.toml`` under *search_dirs*.
+
+    Order: ``~/.vipr/config.toml`` (if present), then each ``search_dirs`` entry in order
+    (later paths override earlier keys at the same nesting level).
+    """
+    merged: dict = {}
+    user_path = user_vipr_config_path()
+    if user_path.is_file():
+        try:
+            with user_path.open("rb") as f:
+                merged = tomllib.load(f)
+            log.info("Loaded user vipr config: %s", user_path)
+        except OSError as exc:
+            log.warning("Could not read user vipr config %s: %s", user_path, exc)
+        except tomllib.TOMLDecodeError:
+            log.warning("Invalid TOML in user vipr config %s", user_path, exc_info=True)
+            merged = {}
+
     for d in search_dirs:
-        cfg_path = d / ".vipr.toml"
-        if cfg_path.exists():
+        cfg_path = Path(d).resolve() / ".vipr.toml"
+        if not cfg_path.is_file():
+            continue
+        try:
             with cfg_path.open("rb") as f:
-                return tomllib.load(f)
-    return {}
+                repo_cfg = tomllib.load(f)
+            merged = _deep_merge_dict(merged, repo_cfg)
+            log.info("Loaded repo vipr config: %s", cfg_path)
+        except OSError as exc:
+            log.warning("Could not read repo vipr config %s: %s", cfg_path, exc)
+        except tomllib.TOMLDecodeError:
+            log.warning("Invalid TOML in repo vipr config %s", cfg_path, exc_info=True)
+
+    return merged

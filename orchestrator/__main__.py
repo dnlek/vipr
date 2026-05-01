@@ -1243,7 +1243,7 @@ def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
         else:
             log.info("Auto-detected GitHub repo: %s/%s", config.GITHUB_OWNER, config.GITHUB_REPO)
 
-    log.info("Starting Lopr Orchestrator...")
+    log.info("Starting VIPR Orchestrator...")
     log.info("Owner: %s, Repo: %s", config.GITHUB_OWNER, config.GITHUB_REPO)
 
     need_gh = using_github or github_configured()
@@ -1310,7 +1310,10 @@ def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
 
     if cli_cfg.ask:
         if not config.AGENT_TOOLS_ENABLED:
-            log.error("--ask requires --agent-tools (ReAct loop and read/search tools)")
+            log.error(
+                "Ask mode requires agent tools (ReAct loop). Use `lopr ask …` "
+                "or pass --agent-tools if invoking the orchestrator API directly."
+            )
             sys.exit(1)
         run_ask_qa(tasks)
         return
