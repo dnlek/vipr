@@ -72,6 +72,11 @@ def run_agent_loop(
                     "no markdown code fences, no prose, no rewritten full modules unless the path "
                     "is genuinely new."
                 )
+            elif tag == "plan":
+                retry += (
+                    ' For plan: final JSON must include "steps" (list of short imperative lines), '
+                    '"files_to_touch", "new_files", "approach", "notes" — no markdown fences, no prose.'
+                )
             history.append({"role": "user", "content": retry})
             continue
 

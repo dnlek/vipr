@@ -14,6 +14,7 @@ from .config import (
     DEFAULT_THRESHOLD,
     PERSPECTIVES,
     REVIEW_SYSTEM,
+    WORK_DIR,
     load_config_file,
 )
 from .autodetect import detect_project, ProjectProfile, StackProfile
@@ -51,7 +52,7 @@ from .__main__ import main
 
 def load_prerequisites_config() -> dict:
     """Load the project config for prerequisite PR checking."""
-    return load_config_file([config.WORK_DIR])
+    return load_config_file([WORK_DIR])
 
 
 def check_prerequisites(task: dict) -> list[int]:

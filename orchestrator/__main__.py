@@ -7,7 +7,7 @@ from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 
-from lopr.config import OrchestratorCliConfig
+from vipr.config import OrchestratorCliConfig
 
 from . import config
 from . import progress as _prog
@@ -276,7 +276,11 @@ def implement(task: dict) -> dict:
     context_blocks = ""
 
     user_msg = f"Task: {task['title']}\n\n{task['description']}"
-    if plan["approach"]:
+    if plan.get("steps"):
+        user_msg += "\n\nPlanner checklist (do these in order):\n" + "\n".join(
+            f"  {i}. {s}" for i, s in enumerate(plan["steps"], start=1)
+        )
+    elif plan["approach"]:
         user_msg += f"\n\nApproach: {plan['approach']}"
     if plan["notes"]:
         user_msg += f"\nNotes: {plan['notes']}"
@@ -1185,8 +1189,8 @@ def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Entry point for `python -m orchestrator` (delegates CLI parsing to `lopr.cli`)."""
-    from lopr.cli import parse_orchestrator_args
+    """Entry point for `python -m orchestrator` (delegates CLI parsing to `vipr.cli`)."""
+    from vipr.cli import parse_orchestrator_args
 
     run_orchestrator(parse_orchestrator_args(argv))
 

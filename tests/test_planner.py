@@ -30,11 +30,23 @@ class TestParsePlan(unittest.TestCase):
 
     def test_non_dict_returns_empty_plan(self):
         plan = _parse_plan(None)
-        assert plan == {"files_to_touch": [], "new_files": [], "approach": "", "notes": ""}
+        assert plan == {
+            "steps": [],
+            "files_to_touch": [],
+            "new_files": [],
+            "approach": "",
+            "notes": "",
+        }
 
     def test_non_dict_list_returns_empty_plan(self):
         plan = _parse_plan(["oops"])
-        assert plan == {"files_to_touch": [], "new_files": [], "approach": "", "notes": ""}
+        assert plan == {
+            "steps": [],
+            "files_to_touch": [],
+            "new_files": [],
+            "approach": "",
+            "notes": "",
+        }
 
     def test_valid_dict_parsed(self):
         result = {
@@ -44,6 +56,7 @@ class TestParsePlan(unittest.TestCase):
             "notes": "keep it small",
         }
         plan = _parse_plan(result)
+        assert plan["steps"] == []
         assert plan["approach"] == "add a helper"
         assert plan["notes"] == "keep it small"
         assert plan["new_files"] == ["new_module.py"]
@@ -76,10 +89,23 @@ class TestParsePlan(unittest.TestCase):
 
     def test_missing_keys_use_defaults(self):
         plan = _parse_plan({})
+        assert plan["steps"] == []
         assert plan["files_to_touch"] == []
         assert plan["new_files"] == []
         assert plan["approach"] == ""
         assert plan["notes"] == ""
+
+    def test_steps_parsed(self):
+        plan = _parse_plan(
+            {
+                "steps": ["Search for foo", "Replace bar"],
+                "files_to_touch": [],
+                "new_files": [],
+                "approach": "",
+                "notes": "",
+            }
+        )
+        assert plan["steps"] == ["Search for foo", "Replace bar"]
 
 
 class TestPlanTask(unittest.TestCase):
@@ -99,7 +125,13 @@ class TestPlanTask(unittest.TestCase):
     def test_disabled_returns_empty_plan(self):
         config.PLAN_ENABLED = False
         plan = plan_task({"title": "T", "description": "D"}, "")
-        assert plan == {"files_to_touch": [], "new_files": [], "approach": "", "notes": ""}
+        assert plan == {
+            "steps": [],
+            "files_to_touch": [],
+            "new_files": [],
+            "approach": "",
+            "notes": "",
+        }
 
     def test_uses_plan_model_when_set(self):
         config.PLAN_ENABLED = True
@@ -141,7 +173,13 @@ class TestPlanTask(unittest.TestCase):
         with patch("orchestrator.planner.ollama_chat_json", return_value=None):
             plan = plan_task({"title": "T", "description": "D"}, "")
 
-        assert plan == {"files_to_touch": [], "new_files": [], "approach": "", "notes": ""}
+        assert plan == {
+            "steps": [],
+            "files_to_touch": [],
+            "new_files": [],
+            "approach": "",
+            "notes": "",
+        }
 
     def test_repo_map_included_in_prompt(self):
         config.PLAN_ENABLED = True
@@ -174,4 +212,5 @@ class TestPlanTask(unittest.TestCase):
         ):
             plan = plan_task({"title": "T", "description": "D"}, "")
 
+        assert plan["steps"] == []
         assert plan["approach"] == "refactor foo"

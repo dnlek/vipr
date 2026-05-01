@@ -14,11 +14,11 @@ LINTER_COMPACT_MAX_ISSUES = 80
 
 PLAN_TOOLS = ["get_code", "get_function", "search_repo", "search_file", "move_path"]
 IMPLEMENT_TOOLS = [
+    "search_file",
     "get_code",
     "get_function",
     "get_lines",
     "move_path",
-    "search_file",
     "search_repo",
     "run_command",
     "run_tests",

@@ -5,8 +5,8 @@ import json
 import sys
 from pathlib import Path
 
-from lopr.config import Config, OrchestratorCliConfig
-from lopr.executor import run_tasks
+from vipr.config import Config, OrchestratorCliConfig
+from vipr.executor import run_tasks
 
 
 def parse_args(argv=None):

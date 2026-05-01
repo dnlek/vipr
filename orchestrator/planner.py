@@ -9,27 +9,35 @@ log = logging.getLogger(__name__)
 _TOOLS_SUFFIX = "\n\nUse tools to inspect relevant files before producing the plan JSON."
 
 PLAN_SYSTEM = """\
-You are a software architect. Analyze the task and identify the minimal set of files to change.
-Do NOT write any code. Be precise and concise.
+You are a software planner. Identify what to change and emit a short ordered checklist the
+implementer can follow. Do NOT write code. No paragraphs in JSON string values.
 
 Return ONLY a valid JSON object:
 {
+  "steps": ["imperative line 1", "imperative line 2"],
   "files_to_touch": ["path/to/existing/file.py"],
   "new_files": ["path/to/new/file.py"],
-  "approach": "one-sentence implementation strategy",
-  "notes": "key constraints or dependencies (one sentence, or empty string)"
+  "approach": "",
+  "notes": ""
 }
 
 Rules:
-- "files_to_touch": existing files that need modification — use exact paths from the repo map
-  (same spelling as listed, e.g. lopr/… vs orchestrator/… — do not invent paths).
-- "new_files": new files to create — may be empty list
-- "approach": one clear sentence describing HOW to implement this
-- List only files directly relevant to this task; keep the list small (order-of-ten files),
-  not the whole repo, unless the task truly requires touching every file.
+- "steps": REQUIRED — ordered checklist (about 3–15 strings). One discrete action per string,
+  imperative mood, each line under 120 characters. Good examples: `Search repo for "oldname"`,
+  `Replace string "oldname" with "newname" in code and config`,
+  `Rename package directory oldname/ to newname/`, `Run linter`, `Run tests`,
+  `Verify no "oldname" remains`. Bad: long prose, multi-sentence blobs, or repeating the task
+  description.
+- "files_to_touch": existing files that need modification — exact paths from the repo map only
+  (do not invent paths). Keep small unless the task truly needs the whole repo.
+- "new_files": new paths to create; use [] if none.
+- "approach": optional headline only (at most ~15 words), or "" — never use this field for a
+  paragraph; put detail in "steps" instead.
+- "notes": one sentence of constraints or "".
 """
 
 _EMPTY_PLAN: dict = {
+    "steps": [],
     "files_to_touch": [],
     "new_files": [],
     "approach": "",
@@ -83,6 +91,7 @@ def _parse_plan(result: object) -> dict:
         return _EMPTY_PLAN.copy()
 
     plan: dict = {
+        "steps": _as_str_list(result.get("steps")),
         "files_to_touch": _as_str_list(result.get("files_to_touch")),
         "new_files": _as_str_list(result.get("new_files")),
         "approach": str(result.get("approach") or ""),
@@ -96,9 +105,15 @@ def _parse_plan(result: object) -> dict:
         log.warning("  plan: dropped %d non-existent path(s): %s", len(dropped), sorted(dropped))
     plan["files_to_touch"] = existing
 
+    step_preview = plan["steps"][0] if plan["steps"] else (plan["approach"] or "(no steps)")
+    if len(step_preview) > 80:
+        step_preview = step_preview[:77] + "…"
     log.info(
-        "  plan result: touch=%d new=%d — %s",
-        len(plan["files_to_touch"]), len(plan["new_files"]), plan["approach"] or "(no approach)",
+        "  plan result: steps=%d touch=%d new=%d — %s",
+        len(plan["steps"]),
+        len(plan["files_to_touch"]),
+        len(plan["new_files"]),
+        step_preview,
     )
     return plan
 
