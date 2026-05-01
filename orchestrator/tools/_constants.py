@@ -12,8 +12,16 @@ AGENT_LINTER_MSG_CHARS = 140
 LINTER_COMPACT_LINE_MAX = 160
 LINTER_COMPACT_MAX_ISSUES = 80
 
-PLAN_TOOLS = ["get_code", "get_function", "search_repo", "search_file", "move_path"]
+PLAN_TOOLS = [
+    "repo_map",
+    "get_code",
+    "get_function",
+    "search_repo",
+    "search_file",
+    "move_path",
+]
 IMPLEMENT_TOOLS = [
+    "repo_map",
     "search_file",
     "get_code",
     "get_function",
@@ -24,4 +32,12 @@ IMPLEMENT_TOOLS = [
     "run_tests",
     "run_linter",
 ]
-REVIEW_TOOLS = ["get_code", "get_function", "get_lines", "search_file", "search_repo", "move_path"]
+REVIEW_TOOLS = [
+    "repo_map",
+    "get_code",
+    "get_function",
+    "get_lines",
+    "search_file",
+    "search_repo",
+    "move_path",
+]

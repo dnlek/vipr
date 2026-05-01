@@ -6,6 +6,7 @@ from orchestrator.tools.get_code import ENTRY as _get_code
 from orchestrator.tools.get_function import ENTRY as _get_function
 from orchestrator.tools.get_lines import ENTRY as _get_lines
 from orchestrator.tools.move_path import ENTRY as _move_path
+from orchestrator.tools.repo_map import ENTRY as _repo_map
 from orchestrator.tools.run_command import ENTRY as _run_command
 from orchestrator.tools.run_linter import ENTRY as _run_linter
 from orchestrator.tools.run_tests import ENTRY as _run_tests
@@ -22,4 +23,5 @@ TOOL_REGISTRY: dict[str, dict] = {
     "run_command": _run_command,
     "run_tests": _run_tests,
     "run_linter": _run_linter,
+    "repo_map": _repo_map,
 }

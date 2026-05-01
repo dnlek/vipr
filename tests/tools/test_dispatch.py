@@ -39,6 +39,12 @@ class TestExecuteTool(unittest.TestCase):
             result = execute_tool("bad_tool", {}, self.work_dir)
         assert "Error" in result
 
+    def test_repo_map_tool(self):
+        (self.work_dir / "a.py").write_text("x = 1\n")
+        out = execute_tool("repo_map", {}, self.work_dir)
+        assert "a.py" in out
+        assert "refs=" in out
+
 
 class TestBuildToolsPrompt(unittest.TestCase):
     def test_all_tools_included_by_default(self):
@@ -64,6 +70,7 @@ class TestBuildToolsPrompt(unittest.TestCase):
 
     def test_plan_tools_subset(self):
         prompt = build_tools_prompt(PLAN_TOOLS)
+        assert "repo_map" in prompt
         assert "get_code" in prompt
         assert "run_command" not in prompt
         assert "run_tests" not in prompt

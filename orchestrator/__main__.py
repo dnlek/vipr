@@ -56,17 +56,18 @@ You are an expert software engineer. Implement the task completely and correctly
 Be concise: no explanations, no comments in code unless essential, no filler text.
 
 Task priority:
-- Deliver what the user asked for first (renames, refactors, features). Use search_repo or the
-  file list to find every occurrence if the task is project-wide (e.g. rename a string or
-  identifier everywhere it must change).
+- Deliver what the user asked for first (renames, refactors, features). Use search_repo, the
+  repo_map tool, or the path list to find every occurrence if the task is project-wide (e.g.
+  rename a string or identifier everywhere it must change).
 - Do not spend the cycle on unrelated style or lint preferences unless the task explicitly says so.
 
 Output rules:
-- The prompt does NOT include full file bodies. Read and search code with your tools (get_code,
-  get_lines, search_file, search_repo, move_path) before proposing edits; copy verbatim search
-  strings from tool output. Use move_path only for renames/moves inside the repo (both paths
-  repo-relative).
-- If a path already exists in the repo (or appears in the file list / repo map), you MUST use
+- The prompt does NOT include full file bodies. Read and search code with your tools (repo_map,
+  get_code, get_lines, search_file, search_repo, move_path) before proposing edits; copy verbatim
+  search strings from tool output. Use repo_map for a ranked list of Python paths (import
+  frequency); pass keyword to prioritize paths and files containing that substring. Use move_path
+  only for renames/moves inside the repo (both paths repo-relative).
+- If a path already exists in the repo (or appears in the file list / repo_map output), you MUST use
   "edits" with search/replace blocks — never put that path under "new_files". Full-file
   "new_files" overwrites for existing modules are wrong for renames/refactors and will break the tree.
 - For renames (packages, dirs, imports, strings): use many small "edits" across the right files;
@@ -248,11 +249,11 @@ def run_preflight_checks(need_gh: bool) -> None:
 
 def implement(task: dict) -> dict:
     log.info("Implementing: %s", task["title"])
-    repo_map = build_repo_map(config.WORK_DIR)
+    embedded_repo_map = "" if config.AGENT_TOOLS_ENABLED else build_repo_map(config.WORK_DIR)
 
     # Planning pass: identifies which files to touch and the approach.
     # The plan's file list drives targeted file content loading, keeping context small.
-    plan = plan_task(task, repo_map)
+    plan = plan_task(task, embedded_repo_map)
 
     # Paths to focus (no full bodies — implement uses tools to read files).
     explicit = list(dict.fromkeys(fp for fp in (task.get("files") or []) if fp))
@@ -267,8 +268,8 @@ def implement(task: dict) -> dict:
     paths_section = ""
     if path_lines:
         paths_section = (
-            "\n\nPlanner / task paths to consider (read contents with get_code, get_lines, "
-            "search_file, search_repo, or move_path — file bodies are NOT inlined here):\n"
+            "\n\nPlanner / task paths to consider (read contents with repo_map, get_code, "
+            "get_lines, search_file, search_repo, or move_path — file bodies are NOT inlined here):\n"
             + "\n".join(path_lines[:200])
             + ("\n  … (paths truncated)" if len(path_lines) > 200 else "")
         )
@@ -292,8 +293,14 @@ def implement(task: dict) -> dict:
         profile_ctx = config.PROJECT_PROFILE.as_context_str()  # type: ignore[union-attr]
         if profile_ctx:
             user_msg += f"\n\n{profile_ctx}"
-    if repo_map:
-        user_msg += f"\n\n{repo_map}"
+    if embedded_repo_map:
+        user_msg += f"\n\n{embedded_repo_map}"
+    elif config.AGENT_TOOLS_ENABLED:
+        user_msg += (
+            "\n\nRanked Python paths are not inlined here. Call the repo_map tool first if you "
+            'need an overview (optional args: {"keyword": "substring"} — matches in path or '
+            "source rank first, then by hit count and inbound import frequency)."
+        )
     if not config.AGENT_TOOLS_ENABLED:
         user_msg += (
             "\n\nNote: Agent file tools are disabled — full files are still not inlined. "
@@ -330,7 +337,7 @@ def implement(task: dict) -> dict:
     total_chars = sum(len(m["content"]) for m in messages)
     log.info(
         "  context: repo_map=%dch | path_hints=%dch | proj_ctx=%dch | total≈%dtok | agent_tools=%s",
-        len(repo_map),
+        len(embedded_repo_map),
         len(paths_section),
         len(config.PROJECT_CONTEXT),
         total_chars // 4,
@@ -339,8 +346,13 @@ def implement(task: dict) -> dict:
 
     from . import progress as _prog
 
+    rm_note = (
+        f"repo map embedded ({len(embedded_repo_map):,} ch)"
+        if embedded_repo_map
+        else "repo map via repo_map tool (not embedded)"
+    )
     _prog.phase_detail(
-        f"Prompt: repo map ({len(repo_map):,} ch), {len(files_to_load)} path hint(s) "
+        f"Prompt: {rm_note}, {len(files_to_load)} path hint(s) "
         f"({len(paths_section):,} ch) — no full file bodies inlined"
     )
     if files_to_load:

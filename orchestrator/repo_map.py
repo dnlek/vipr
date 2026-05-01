@@ -1,4 +1,4 @@
-"""Repo map: tracked Python files sorted by inbound import references."""
+"""Repo map: tracked Python files sorted by inbound import references (and optional keyword)."""
 
 from __future__ import annotations
 
@@ -13,55 +13,36 @@ log = logging.getLogger(__name__)
 
 _SKIP_DIRS = {"__pycache__", ".venv", "venv", "node_modules", ".git", ".tox", "dist", "build"}
 _MAP_CHAR_LIMIT = 3000
+# When keyword is set, only read file bodies for content counts on this many paths
+# (highest inbound-import rank first) to bound I/O on huge repos.
+_MAX_KEYWORD_CONTENT_FILES = 500
 
 
-def build_repo_map(work_dir: Path) -> str:
-    py_files = sorted(_list_python_files(work_dir))
-    if not py_files:
-        return ""
+def _count_ci(haystack: str, needle: str) -> int:
+    if not needle:
+        return 0
+    return haystack.lower().count(needle.lower())
 
-    py_set = set(py_files)
-    module_to_path = _build_module_index(py_files)
-    ref_counts: dict[str, int] = {p: 0 for p in py_files}
 
-    for rel_path in py_files:
-        for target in _import_targets(rel_path, work_dir, module_to_path, py_set):
-            ref_counts[target] = ref_counts.get(target, 0) + 1
+def _keyword_path_hits(rel_path: str, keyword: str) -> int:
+    return _count_ci(rel_path.replace("\\", "/"), keyword)
 
-    ordered = sorted(py_files, key=lambda p: (-ref_counts.get(p, 0), p))
-    omitted_rank = 0
-    max_paths = int(getattr(config, "MAX_REPO_MAP_FILES", 80) or 80)
-    if len(ordered) > max_paths:
-        omitted_rank = len(ordered) - max_paths
-        ordered = ordered[:max_paths]
 
-    lines: list[str] = []
-    total_chars = 0
-    omitted_char = 0
-    for rel_path in ordered:
-        sep = 1 if lines else 0
-        if total_chars + sep + len(rel_path) > _MAP_CHAR_LIMIT:
-            omitted_char += 1
-            continue
-        lines.append(rel_path)
-        total_chars += sep + len(rel_path)
-
-    if not lines:
-        return ""
-    body = "\n".join(lines)
-    tail: list[str] = []
-    if omitted_char:
-        tail.append(f"{omitted_char} more path(s) omitted (char budget)")
-    if omitted_rank:
-        tail.append(f"{omitted_rank} lower-ranked path(s) not listed (MAX_REPO_MAP_FILES)")
-    if tail:
-        body += "\n... (" + "; ".join(tail) + ")"
-    return (
-        "## Repo Map\n"
-        "(Python files, most referenced by other project files first — "
-        "use get_lines, get_function, search_file, or get_code for contents)\n"
-        f"{body}"
-    )
+def _keyword_content_hits(work_dir: Path, rel_path: str, keyword: str, max_bytes: int = 262_144) -> int:
+    p = work_dir / rel_path
+    if not p.is_file():
+        return 0
+    try:
+        raw = p.read_bytes()
+    except OSError:
+        return 0
+    if len(raw) > max_bytes:
+        raw = raw[:max_bytes]
+    try:
+        text = raw.decode("utf-8", errors="replace")
+    except Exception:
+        return 0
+    return _count_ci(text, keyword)
 
 
 def _list_python_files(work_dir: Path) -> list[str]:
@@ -176,3 +157,135 @@ def _import_targets(
                     if t2:
                         targets.add(t2)
     return targets
+
+
+def compute_import_ref_counts(work_dir: Path) -> tuple[list[str], dict[str, int]]:
+    """Return all tracked ``.py`` paths and inbound reference counts (how many files import each)."""
+    py_files = sorted(_list_python_files(work_dir))
+    if not py_files:
+        return [], {}
+    py_set = set(py_files)
+    module_to_path = _build_module_index(py_files)
+    ref_counts: dict[str, int] = {p: 0 for p in py_files}
+
+    for rel_path in py_files:
+        for target in _import_targets(rel_path, work_dir, module_to_path, py_set):
+            ref_counts[target] = ref_counts.get(target, 0) + 1
+
+    return py_files, ref_counts
+
+
+def rank_python_paths(
+    work_dir: Path,
+    py_files: list[str],
+    ref_counts: dict[str, int],
+    keyword: str | None,
+) -> list[tuple[str, int, int]]:
+    """
+    Sort paths: default by inbound refs (desc), then path.
+
+    If ``keyword`` is non-empty: paths with the substring in path or file content rank first;
+    within that group by keyword hit count (desc), then inbound refs (desc), then path.
+    """
+    kw = (keyword or "").strip()
+    if not kw:
+        ordered = sorted(py_files, key=lambda p: (-ref_counts.get(p, 0), p))
+        return [(p, ref_counts.get(p, 0), 0) for p in ordered]
+
+    path_kw = {p: _keyword_path_hits(p, kw) for p in py_files}
+    by_ref = sorted(py_files, key=lambda p: (-ref_counts.get(p, 0), p))
+    if len(py_files) > _MAX_KEYWORD_CONTENT_FILES:
+        scan_set = set(by_ref[:_MAX_KEYWORD_CONTENT_FILES])
+        log.info(
+            "repo_map keyword: content scan limited to %d/%d files (by import rank)",
+            _MAX_KEYWORD_CONTENT_FILES,
+            len(py_files),
+        )
+    else:
+        scan_set = set(py_files)
+
+    content_kw: dict[str, int] = {}
+    for p in py_files:
+        if p in scan_set:
+            content_kw[p] = _keyword_content_hits(work_dir, p, kw)
+        else:
+            content_kw[p] = 0
+
+    total_kw = {p: path_kw[p] + content_kw[p] for p in py_files}
+
+    def sort_key(p: str) -> tuple:
+        t = total_kw[p]
+        matched = 1 if t > 0 else 0
+        return (-matched, -t, -ref_counts.get(p, 0), p)
+
+    ordered = sorted(py_files, key=sort_key)
+    return [(p, ref_counts.get(p, 0), total_kw[p]) for p in ordered]
+
+
+def format_repo_map(
+    work_dir: Path,
+    *,
+    keyword: str | None = None,
+    show_scores: bool = False,
+) -> str:
+    """
+    Build the repo map string (header + ranked paths, char- and count-capped).
+
+    ``show_scores``: when True, append `` refs=N kw=M`` per line (tool output).
+    """
+    py_files, ref_counts = compute_import_ref_counts(work_dir)
+    if not py_files:
+        return ""
+
+    ranked = rank_python_paths(work_dir, py_files, ref_counts, keyword)
+    omitted_rank = 0
+    max_paths = int(getattr(config, "MAX_REPO_MAP_FILES", 80) or 80)
+    if len(ranked) > max_paths:
+        omitted_rank = len(ranked) - max_paths
+        ranked = ranked[:max_paths]
+
+    lines: list[str] = []
+    total_chars = 0
+    omitted_char = 0
+    for rel_path, refs, kw_hits in ranked:
+        if show_scores:
+            row = f"{rel_path}  refs={refs} kw={kw_hits}"
+        else:
+            row = rel_path
+        sep = 1 if lines else 0
+        if total_chars + sep + len(row) > _MAP_CHAR_LIMIT:
+            omitted_char += 1
+            continue
+        lines.append(row)
+        total_chars += sep + len(row)
+
+    if not lines:
+        return ""
+    body = "\n".join(lines)
+    tail: list[str] = []
+    if omitted_char:
+        tail.append(f"{omitted_char} more path(s) omitted (char budget)")
+    if omitted_rank:
+        tail.append(f"{omitted_rank} lower-ranked path(s) not listed (MAX_REPO_MAP_FILES)")
+    if tail:
+        body += "\n... (" + "; ".join(tail) + ")"
+
+    if (keyword or "").strip():
+        hdr = (
+            "## Repo Map\n"
+            "(Python files: keyword matches in path or content first, then by keyword frequency "
+            "and inbound import refs — use get_lines, get_function, search_file, or get_code for "
+            "contents)\n"
+        )
+    else:
+        hdr = (
+            "## Repo Map\n"
+            "(Python files, most referenced by other project files first — "
+            "use get_lines, get_function, search_file, or get_code for contents)\n"
+        )
+    return hdr + body
+
+
+def build_repo_map(work_dir: Path) -> str:
+    """Plain ranked path list (no per-line scores) for prompts when agent tools are off."""
+    return format_repo_map(work_dir, keyword=None, show_scores=False)
