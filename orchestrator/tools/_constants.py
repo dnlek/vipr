@@ -17,9 +17,20 @@ GET_CHUNKS_DEFAULT_MAX = 60
 GET_CHUNKS_HARD_MAX = 200
 GET_CHUNKS_MAX_TEXT_PER_CHUNK = 6000
 
+# vector_search planner tool
+VECTOR_SEARCH_DEFAULT_TOP_K = 10
+VECTOR_SEARCH_MAX_TOP_K = 40
+VECTOR_SEARCH_MAX_ROWS_SCAN = 12000
+VECTOR_SEARCH_MAX_TEXT_PER_CHUNK = 4000
+
+# get_chunk_text (implement): max chars per chunk body; max chunks per batch call
+GET_CHUNK_TEXT_MAX_CHARS = 8000
+GET_CHUNK_TEXT_MAX_BATCH = 25
+
 PLAN_TOOLS = [
     "repo_map",
     "get_chunks",
+    "vector_search",
     "get_code",
     "get_function",
     "search_repo",
@@ -29,6 +40,7 @@ PLAN_TOOLS = [
 IMPLEMENT_TOOLS = [
     "repo_map",
     "search_file",
+    "get_chunk_text",
     "get_code",
     "get_function",
     "get_lines",

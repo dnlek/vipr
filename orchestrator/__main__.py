@@ -48,7 +48,7 @@ from .progress import StatusAwareHandler
 from .repo_map import build_repo_map
 from .reviewer import run_all_reviews
 from .syntax_check import SOURCE_SYNTAX_SUFFIXES, check_syntax
-from .vipr_state import sync_vipr_file_index
+from .vipr_state import fetch_context_chunk_snippets, sync_vipr_file_index
 
 log = logging.getLogger(__name__)
 
@@ -59,12 +59,15 @@ Be concise: no explanations, no comments in code unless essential, no filler tex
 Task priority:
 - Deliver what the user asked for first (renames, refactors, features). Use search_repo, the
   repo_map tool, or the path list to find every occurrence if the task is project-wide (e.g.
-  rename a string or identifier everywhere it must change).
+  rename a string or identifier everywhere it must change). When the planner lists
+  context_chunks with ``path`` + ``chunk_index``, use the **get_chunk_text** tool to load those
+  slices from the vipr index before editing.
 - Do not spend the cycle on unrelated style or lint preferences unless the task explicitly says so.
 
 Output rules:
 - The prompt does NOT include full file bodies. Read and search code with your tools (repo_map,
-  get_code, get_lines, search_file, search_repo, move_path) before proposing edits; copy verbatim
+  get_chunk_text, get_code, get_lines, search_file, search_repo, move_path) before proposing edits;
+  copy verbatim
   search strings from tool output. Use repo_map for a ranked list of Python paths (import
   frequency); pass keyword to prioritize paths and files containing that substring. Use move_path
   only for renames/moves inside the repo (both paths repo-relative).
@@ -258,38 +261,78 @@ def implement(task: dict) -> dict:
 
     # Paths to focus (no full bodies — implement uses tools to read files).
     explicit = list(dict.fromkeys(fp for fp in (task.get("files") or []) if fp))
-    planned = list(dict.fromkeys(fp for fp in (plan["files_to_touch"] or []) if fp))
-    files_to_load = explicit + [p for p in planned if p not in set(explicit)]
+    target_paths: list[str] = []
+    for t in plan.get("targets") or []:
+        if isinstance(t, dict) and t.get("path"):
+            target_paths.append(str(t["path"]).replace("\\", "/").strip().lstrip("./"))
+    target_paths = list(dict.fromkeys(target_paths))
+    ctx_paths: list[str] = []
+    for c in plan.get("context_chunks") or []:
+        if isinstance(c, dict) and c.get("path"):
+            ctx_paths.append(str(c["path"]).replace("\\", "/").strip().lstrip("./"))
+    ctx_paths = list(dict.fromkeys(ctx_paths))
+    merged_paths = explicit + [p for p in target_paths if p not in set(explicit)]
+    merged_paths += [p for p in ctx_paths if p not in set(merged_paths)]
+    files_to_load = merged_paths
 
     path_lines: list[str] = []
     for fp in files_to_load:
         exists = (config.WORK_DIR / fp).exists()
-        path_lines.append(f"  - {fp}" + ("" if exists else "  (not on disk yet — new_files if needed)"))
+        suffix = "" if exists else "  (not on disk yet — create if needed)"
+        path_lines.append(f"  - {fp}{suffix}")
 
     paths_section = ""
     if path_lines:
         paths_section = (
             "\n\nPlanner / task paths to consider (read contents with repo_map, get_code, "
-            "get_lines, search_file, search_repo, or move_path — file bodies are NOT inlined here):\n"
+            "get_lines, search_file, search_repo, or move_path — "
+            "file bodies are NOT inlined here):\n"
             + "\n".join(path_lines[:200])
             + ("\n  … (paths truncated)" if len(path_lines) > 200 else "")
         )
 
-    context_blocks = ""
-
     user_msg = f"Task: {task['title']}\n\n{task['description']}"
-    if plan.get("steps"):
-        user_msg += "\n\nPlanner checklist (do these in order):\n" + "\n".join(
-            f"  {i}. {s}" for i, s in enumerate(plan["steps"], start=1)
-        )
-    elif plan["approach"]:
-        user_msg += f"\n\nApproach: {plan['approach']}"
-    if plan["notes"]:
-        user_msg += f"\nNotes: {plan['notes']}"
+    if plan.get("intent"):
+        user_msg += f"\n\nPlanner intent: {plan['intent']}"
+    if plan.get("summary"):
+        user_msg += f"\nPlanner summary: {plan['summary']}"
+    targets = plan.get("targets") or []
+    if targets:
+        user_msg += "\n\nPlanner targets (do in a sensible order; instructions are per file):"
+        for i, t in enumerate(targets, start=1):
+            if not isinstance(t, dict):
+                continue
+            p = str(t.get("path", "")).replace("\\", "/")
+            act = str(t.get("action", "update"))
+            user_msg += f"\n\n--- Target {i}: {p} ({act}) ---"
+            for j, line in enumerate(t.get("instructions") or [], start=1):
+                user_msg += f"\n  {j}. {line}"
     if paths_section:
         user_msg += paths_section
-    if plan["new_files"]:
-        user_msg += f"\nNew files to create: {', '.join(plan['new_files'])}"
+    ctx_specs = [
+        c
+        for c in (plan.get("context_chunks") or [])
+        if isinstance(c, dict) and c.get("path")
+    ]
+    if ctx_specs:
+        snippets = fetch_context_chunk_snippets(config.WORK_DIR, ctx_specs)
+        user_msg += "\n\n--- Planner context chunks (indexed snippets) ---"
+        for sn in snippets:
+            p = sn.get("path", "")
+            ci = sn.get("chunk_index", 0)
+            if sn.get("error"):
+                user_msg += f"\n\n### {p} [chunk_index={ci}]\n(error: {sn['error']})"
+            else:
+                meta = []
+                if sn.get("chunk_type"):
+                    meta.append(f"type={sn['chunk_type']}")
+                if sn.get("ast_node_name"):
+                    meta.append(f"name={sn['ast_node_name']}")
+                head = f"### {p} [chunk_index={ci}"
+                if meta:
+                    head += ", " + ", ".join(meta)
+                head += "]\n"
+                user_msg += "\n\n" + head + (sn.get("text") or "")
     if config.PROJECT_PROFILE is not None:
         profile_ctx = config.PROJECT_PROFILE.as_context_str()  # type: ignore[union-attr]
         if profile_ctx:

@@ -90,8 +90,10 @@ def run_agent_loop(
                 )
             elif tag == "plan":
                 retry += (
-                    ' For plan: final JSON must include "steps" (list of short imperative lines), '
-                    '"files_to_touch", "new_files", "approach", "notes" — no markdown fences, no prose.'
+                    ' For plan: final JSON must match the planner schema: "intent", "summary", '
+                    '"targets" (list of {path, action, instructions}), optional '
+                    '"context_chunks" (list of {path, chunk_index}) — no markdown fences, '
+                    "no prose outside JSON strings."
                 )
             history.append({"role": "user", "content": retry})
             continue
@@ -117,7 +119,7 @@ def run_agent_loop(
 
             if dup_streak >= abort_streak:
                 log.warning(
-                    "  [%s] aborting: same tool+args %d× in a row (limit %s) — %s",
+                    "  [%s] aborting: same tool+args %dx in a row (limit %s) — %s",
                     tag,
                     dup_streak,
                     abort_streak,
@@ -129,7 +131,7 @@ def run_agent_loop(
                     "content": (
                         f"[orchestrator] Aborted after {dup_streak} identical calls to "
                         f"{tool_name!r} with the same arguments. You must output the final JSON "
-                        "now (no more tools), or use a different tool/args if the phase allows retry."
+                        "now (no more tools), or use different tool/args if the phase allows retry."
                     ),
                 })
                 return None
