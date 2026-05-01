@@ -3,3 +3,4 @@ reviews/
 __pycache__/
 orchestrator/__pycache__/
 lopr.egg-info/
+.vipr/

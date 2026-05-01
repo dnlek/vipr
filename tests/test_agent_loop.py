@@ -71,6 +71,20 @@ class TestAgentLoop(unittest.TestCase):
             )
         assert result["summary"] == "ok"
 
+    def test_no_json_triggers_ask_retry_hint(self):
+        final = json.dumps({"answer": "ok"})
+        responses = iter(["not json at all", final])
+        with patch(
+            "orchestrator.agent_loop.ollama_chat",
+            side_effect=lambda *a, **kw: next(responses),
+        ):
+            result = run_agent_loop(
+                [{"role": "user", "content": "x"}],
+                work_dir=self.work_dir,
+                tag="ask",
+            )
+        assert result["answer"] == "ok"
+
     def test_duplicate_tool_calls_skip_re_execution(self):
         """Same get_code args: first two runs hit disk; third+ get synthetic hint (no extra reads)."""
         config.AGENT_DUPLICATE_TOOL_STREAK_WARN = 3

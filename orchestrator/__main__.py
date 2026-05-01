@@ -99,6 +99,29 @@ Return ONLY a valid JSON object — no prose, no markdown outside the JSON:
   "notes": "one sentence: key decisions or trade-offs only"
 }"""
 
+ASK_SYSTEM = """\
+You are an expert software engineer answering questions about this repository.
+Be accurate: use tools to read and search the codebase before concluding. If the repo does not
+contain enough evidence, say so briefly instead of guessing.
+
+This mode is read-only — you do not edit files, run tests, or run shell commands.
+
+Output rules:
+- Use repo_map, get_chunk_text, get_code, get_function, get_lines, search_file, and search_repo
+  as needed. Prefer citing what you actually saw in tool output.
+- On the final turn, respond with ONLY a JSON object — no preamble, no markdown fences wrapping
+  the whole reply, no prose before or after the JSON.
+
+Return ONLY a valid JSON object:
+{
+  "answer": "<direct answer to the question; plain text or light markdown inside this string>",
+  "sources": [
+    {"path": "relative/path.py", "note": "optional short note"}
+  ]
+}
+
+"sources" may be omitted or an empty list if nothing specific was needed."""
+
 FIX_SYSTEM = """\
 You are an expert software engineer addressing code review feedback.
 Be concise: change only what the feedback requires, no extra refactoring.
@@ -650,6 +673,70 @@ def save_task_summary(task: dict, cycles: list[dict], status: str) -> dict:
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
     log.info("Task %s → %s", task["id"], status)
     return summary
+
+
+def run_ask_qa(tasks: list[dict]) -> None:
+    """Run a read-only tool loop per task; print the model's ``answer`` field to stdout."""
+    from .agent_loop import run_agent_loop
+    from .tools import ASK_TOOLS, build_tools_prompt
+
+    ask_system = (
+        ASK_SYSTEM
+        + "\n\nUse tools to inspect the repository before answering.\n\n"
+        + build_tools_prompt(ASK_TOOLS)
+    )
+    _prog.phase_detail("Ask mode — read/search tools only; final reply must be JSON with answer")
+
+    for i, task in enumerate(tasks, start=1):
+        log.info("Ask %d/%d [%s]: %s", i, len(tasks), task["id"], task["title"])
+        user_msg = f"Question: {task['title']}\n\n{task.get('description', '')}"
+        if config.PROJECT_PROFILE is not None:
+            profile_ctx = config.PROJECT_PROFILE.as_context_str()  # type: ignore[union-attr]
+            if profile_ctx:
+                user_msg += f"\n\n{profile_ctx}"
+        user_msg += (
+            "\n\nRanked Python paths are not inlined here. Call the repo_map tool if you "
+            'need an overview (optional args: {"keyword": "substring"} — matches in path or '
+            "source rank first, then by hit count and inbound import frequency)."
+        )
+        if config.PROJECT_CONTEXT:
+            user_msg = (
+                "PROJECT ARCHITECTURE AND CONSTRAINTS (read carefully):\n"
+                f"{config.PROJECT_CONTEXT}\n\n{'─'*60}\n\n{user_msg}"
+            )
+        messages = [
+            {"role": "system", "content": ask_system},
+            {"role": "user", "content": user_msg},
+        ]
+        branch = f"ask/{task['id']}"
+        result = run_agent_loop(
+            messages,
+            work_dir=config.WORK_DIR,
+            branch=branch,
+            task_id=task["id"],
+            tag="ask",
+        )
+        if not result or not isinstance(result, dict):
+            log.error("Ask mode: no parseable result for task %s", task["id"])
+            print("(no answer — model did not return valid JSON)")
+            continue
+        answer = result.get("answer")
+        if not isinstance(answer, str) or not answer.strip():
+            log.error('Ask mode: missing or empty "answer" for task %s', task["id"])
+            print('(no answer — JSON did not include a non-empty "answer" string)')
+            continue
+        if len(tasks) > 1 and i > 1:
+            print("\n---\n")
+        print(answer)
+        sources = result.get("sources")
+        if isinstance(sources, list) and sources:
+            paths = [
+                str((s or {}).get("path", "")).strip()
+                for s in sources
+                if isinstance(s, dict) and (s.get("path") or s.get("note"))
+            ]
+            if paths:
+                log.info("Ask sources (%d): %s", len(paths), ", ".join(paths[:30]))
 
 
 def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
@@ -1220,6 +1307,13 @@ def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
         log.info("Running %d filtered task(s): %s", len(tasks), cli_cfg.only)
     else:
         log.info("Running %d task(s)", len(tasks))
+
+    if cli_cfg.ask:
+        if not config.AGENT_TOOLS_ENABLED:
+            log.error("--ask requires --agent-tools (ReAct loop and read/search tools)")
+            sys.exit(1)
+        run_ask_qa(tasks)
+        return
 
     # Check for open PRs from previous runs and let the user decide what to do
     if not cli_cfg.no_resume:

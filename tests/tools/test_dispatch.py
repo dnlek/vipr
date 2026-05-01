@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from orchestrator.tools import build_tools_prompt, execute_tool
-from orchestrator.tools._constants import IMPLEMENT_TOOLS, PLAN_TOOLS, REVIEW_TOOLS
+from orchestrator.tools._constants import ASK_TOOLS, IMPLEMENT_TOOLS, PLAN_TOOLS, REVIEW_TOOLS
 
 
 class TestExecuteTool(unittest.TestCase):
@@ -74,6 +74,14 @@ class TestBuildToolsPrompt(unittest.TestCase):
         assert "get_code" in prompt
         assert "run_command" not in prompt
         assert "run_tests" not in prompt
+
+    def test_ask_tools_read_only(self):
+        prompt = build_tools_prompt(ASK_TOOLS)
+        assert "get_chunk_text" in prompt
+        assert "run_command" not in prompt
+        assert "run_tests" not in prompt
+        assert "run_linter" not in prompt
+        assert "move_path" not in prompt
 
     def test_implement_tools_has_run_tools(self):
         prompt = build_tools_prompt(IMPLEMENT_TOOLS)

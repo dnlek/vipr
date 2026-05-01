@@ -75,6 +75,10 @@ Debug one agent tool (short output on stdout):
   lopr tool TOOL_NAME --help
   lopr tool run_linter          # uses [cycle].tools or auto-detected lint from the repo
   lopr tool run_tests           # same for tests
+
+Ask a question (tools + answer printed to stdout):
+  lopr ask how does logging work in this repo
+  lopr --ask --agent-tools --task "What does X do?"
         """,
     )
     parser.add_argument("--work-dir", default=".", help="Working directory")
@@ -178,6 +182,14 @@ Debug one agent tool (short output on stdout):
         help="GitHub issue state to fetch (default: open)",
     )
     parser.add_argument("--task", help="Task to work on next", nargs="+")
+    parser.add_argument(
+        "--ask",
+        action="store_true",
+        help=(
+            "Q&A mode: repo read/search tools; prints the model's \"answer\" to stdout. "
+            "Requires --agent-tools. Use with --task \"...\", a tasks JSON file, or GitHub issues."
+        ),
+    )
     return parser
 
 
@@ -329,6 +341,7 @@ def parse_orchestrator_args(argv: list[str] | None = None) -> OrchestratorCliCon
         issue_labels=tup(ns.issue_labels),
         issue_state=ns.issue_state,
         inline_tasks=tup(ns.task),
+        ask=bool(ns.ask),
     )
 
 
@@ -337,6 +350,20 @@ def main(argv: list[str] | None = None) -> None:
     argv_list = list(sys.argv[1:] if argv is None else argv)
     if argv_list and argv_list[0] == "tool":
         main_tool(argv_list[1:])
+        return
+
+    if argv_list and argv_list[0] == "ask":
+        rest = argv_list[1:]
+        if not rest:
+            print(
+                "Usage: lopr ask <words...>   (same as --ask --agent-tools --task <words...>)",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        synthetic = ["--ask", "--agent-tools", "--task", *rest]
+        from orchestrator.__main__ import run_orchestrator
+
+        run_orchestrator(parse_orchestrator_args(synthetic))
         return
 
     from orchestrator.__main__ import run_orchestrator

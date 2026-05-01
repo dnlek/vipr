@@ -46,3 +46,5 @@ class OrchestratorCliConfig:
     issue_labels: tuple[str, ...] | None
     issue_state: str | None
     inline_tasks: tuple[str, ...] | None
+    # Q&A mode: agent tools + final JSON {answer, sources}; prints answer to stdout
+    ask: bool = False

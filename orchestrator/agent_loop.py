@@ -95,6 +95,12 @@ def run_agent_loop(
                     '"context_chunks" (list of {path, chunk_index}) — no markdown fences, '
                     "no prose outside JSON strings."
                 )
+            elif tag == "ask":
+                retry += (
+                    ' For ask: final JSON must include "answer" (string) and optional "sources" '
+                    "(list of objects with path and/or note) — no markdown fences around the whole "
+                    "reply, no prose outside the JSON object."
+                )
             history.append({"role": "user", "content": retry})
             continue
 
