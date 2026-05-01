@@ -228,7 +228,7 @@ def run_preflight_checks(need_gh: bool) -> None:
     if r.returncode != 0:
         errors.append(
             f"git command not found: '{config.GIT_CMD}'. "
-            "Set --git-cmd or [commands] git in .orchestrator.toml"
+            "Set --git-cmd or [commands] git in .vipr.toml"
         )
     else:
         log.info("git OK: %s", r.stdout.strip())
@@ -238,7 +238,7 @@ def run_preflight_checks(need_gh: bool) -> None:
         if r.returncode != 0:
             errors.append(
                 f"gh command not found: '{config.GH_CMD}'. "
-                "Install from cli.github.com or set --gh-cmd / [commands] gh in .orchestrator.toml"
+                "Install from cli.github.com or set --gh-cmd / [commands] gh in .vipr.toml"
             )
         else:
             log.info("gh OK: %s", r.stdout.splitlines()[0].strip())
@@ -1237,7 +1237,7 @@ def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
             if using_github:
                 log.error(
                     "Could not detect GitHub owner/repo. "
-                    "Set in .orchestrator.toml or via --github-owner/--github-repo."
+                    "Set in .vipr.toml or via --github-owner/--github-repo."
                 )
                 sys.exit(1)
         else:

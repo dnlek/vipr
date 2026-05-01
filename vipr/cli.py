@@ -58,7 +58,7 @@ Git/gh aliases:
   --git-cmd git.dnl_key   use a non-standard git binary
   --gh-cmd  gh.dnl        use a non-standard gh binary
 
-Per-project config (.orchestrator.toml in work-dir or tasks-file dir):
+Per-project config (.vipr.toml in work-dir or tasks-file dir):
   [commands]
   git = "git.dnl_key"
   gh  = "gh.dnl"
@@ -246,7 +246,7 @@ def main_tool(argv: list[str]) -> None:
         prog="lopr tool",
         description=(
             "Run one orchestrator agent tool and print its string result. "
-            "Reads .orchestrator.toml in --work-dir for cycle tools and allow_run_command. "
+            "Reads .vipr.toml in --work-dir for cycle tools and allow_run_command. "
             "When [cycle].tools is empty, project stack auto-detection fills test/lint commands "
             "(same as full orchestrator) unless --no-detect."
         ),
@@ -284,7 +284,7 @@ def main_tool(argv: list[str]) -> None:
     parser.add_argument(
         "--allow-run-command",
         action="store_true",
-        help="Enable run_command shell (overrides .orchestrator.toml for this invocation)",
+        help="Enable run_command shell (overrides .vipr.toml for this invocation)",
     )
     parser.add_argument(
         "--no-detect",

@@ -103,7 +103,7 @@ Each task PR targets the base branch directly. No session branch is created.
 | `--agent-max-rounds INT` | Max tool-use rounds per phase (default: 8) |
 | `--allow-run-command` | Allow LLM to run arbitrary shell commands via `run_command` tool |
 
-## Per-project config (`.orchestrator.toml`)
+## Per-project config (`.vipr.toml`)
 
 Place in the work directory (or alongside `--tasks`). CLI flags override file values.
 
@@ -153,7 +153,7 @@ On startup, lopr scans the work directory and immediate subdirectories to detect
 
 Monorepo support: each subdirectory is scanned independently. Root-level stacks are dropped when the same type is found in a subdirectory.
 
-Detected test and lint commands are added to `CYCLE_TOOLS` automatically. Explicit `[cycle] tools` in `.orchestrator.toml` override detected ones with the same name. Use `--no-detect` to disable.
+Detected test and lint commands are added to `CYCLE_TOOLS` automatically. Explicit `[cycle] tools` in `.vipr.toml` override detected ones with the same name. Use `--no-detect` to disable.
 
 ## Development
 

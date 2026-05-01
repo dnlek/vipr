@@ -128,7 +128,7 @@ GH_ENABLED: bool = True
 
 def load_config_file(search_dirs: list[Path]) -> dict:
     for d in search_dirs:
-        cfg_path = d / ".orchestrator.toml"
+        cfg_path = d / ".vipr.toml"
         if cfg_path.exists():
             with cfg_path.open("rb") as f:
                 return tomllib.load(f)

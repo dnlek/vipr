@@ -24,7 +24,7 @@ Listed in priority order by quality impact.
 - **Planning pass** — `plan_task(task, repo_map)` runs before `implement()`. Returns
   `{files_to_touch, new_files, approach, notes}`. Full file content is loaded only for
   planned files (keeps implement context small). Configurable separate model via
-  `[models] plan` in `.orchestrator.toml` or `--plan-model`. Disable with `--no-plan`.
+  `[models] plan` in `.vipr.toml` or `--plan-model`. Disable with `--no-plan`.
   Own module (`orchestrator/planner.py`) with 15 unit tests.
 - **Edit granularity** — all three system prompts (`IMPL_SYSTEM`, `FIX_SYSTEM`, `TOOL_FIX_SYSTEM`)
   now instruct the LLM to prefer many small edits over one large block (≤ 15 lines per search).

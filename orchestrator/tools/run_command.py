@@ -11,7 +11,7 @@ def run(args: dict, work_dir: Path, **_kwargs: object) -> str:
     if not config.AGENT_ALLOW_RUN_COMMAND:
         return (
             "run_command is disabled. "
-            "Set agent.allow_run_command = true in .orchestrator.toml to enable."
+            "Set agent.allow_run_command = true in .vipr.toml to enable."
         )
     cmd = str(args.get("cmd", "")).strip()
     if not cmd:
