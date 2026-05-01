@@ -2,9 +2,9 @@
 Local `.vipr/` workspace state: SQLite file index and per-file embedding chunks.
 
 Database: ``.vipr/files.db`` with tables ``files`` (``id``, ``path`` UNIQUE, ``hash``, ``size``,
-``mtime``, ``token_count``, ``last_indexed``) and ``chunks`` (token spans + float32 ``embedding``
-BLOB + ``model``). Chunks are rebuilt when a file's content hash changes; unchanged hashes skip
-re-embedding.
+``mtime``, ``token_count``, ``last_indexed``) and ``chunks`` (token offsets, ``chunk_type``,
+optional AST metadata, float32 ``embedding`` BLOB + ``model``). Chunks are rebuilt when a file's
+content hash changes; unchanged hashes skip re-embedding.
 
 Indexed paths:
 
@@ -30,6 +30,7 @@ import tiktoken
 from pathspec.gitignore import GitIgnoreSpec
 
 from . import config
+from .chunking import assign_chunk_indices, build_chunk_specs
 
 log = logging.getLogger(__name__)
 
@@ -59,6 +60,10 @@ CREATE TABLE IF NOT EXISTS chunks (
     chunk_index INTEGER NOT NULL,
     start_offset INTEGER NOT NULL,
     end_offset INTEGER NOT NULL,
+    chunk_type TEXT NOT NULL,
+    ast_node_type TEXT,
+    ast_node_name TEXT,
+    ast_depth INTEGER,
     embedding BLOB NOT NULL,
     model TEXT NOT NULL,
     FOREIGN KEY (file_id) REFERENCES files(id) ON DELETE CASCADE
@@ -66,7 +71,19 @@ CREATE TABLE IF NOT EXISTS chunks (
 """
 
 _CHUNKS_REQUIRED_COLUMNS = frozenset(
-    {"id", "file_id", "chunk_index", "start_offset", "end_offset", "embedding", "model"}
+    {
+        "id",
+        "file_id",
+        "chunk_index",
+        "start_offset",
+        "end_offset",
+        "chunk_type",
+        "ast_node_type",
+        "ast_node_name",
+        "ast_depth",
+        "embedding",
+        "model",
+    }
 )
 
 # Sliding windows are in **tiktoken token indices** (stored in start_offset / end_offset).
@@ -118,42 +135,6 @@ def _tiktoken_encoding() -> tiktoken.Encoding:
             continue
     msg = "tiktoken missing o200k_base and cl100k_base encodings"
     raise RuntimeError(msg)
-
-
-def _token_chunks(
-    encoding: tiktoken.Encoding,
-    text: str,
-    max_tokens: int,
-    overlap: int,
-) -> list[dict[str, int | str]]:
-    """Non-overlapping then sliding windows; ``start_token`` / ``end_token`` are token indices."""
-    tokens = encoding.encode(text)
-    n = len(tokens)
-    if n == 0:
-        return []
-    out: list[dict[str, int | str]] = []
-    idx = 0
-    start = 0
-    while start < n:
-        end = min(start + max_tokens, n)
-        piece = tokens[start:end]
-        chunk_text = encoding.decode(piece)
-        out.append(
-            {
-                "chunk_index": idx,
-                "start_token": start,
-                "end_token": end,
-                "text": chunk_text,
-            }
-        )
-        idx += 1
-        if end >= n:
-            break
-        next_start = end - overlap
-        if next_start <= start:
-            next_start = start + 1
-        start = next_start
-    return out
 
 
 def _embedding_vector_to_blob(vec: list[float]) -> bytes:
@@ -382,8 +363,10 @@ ON CONFLICT(path) DO UPDATE SET
 
     insert_chunk_sql = """
     INSERT INTO chunks (
-        file_id, chunk_index, start_offset, end_offset, embedding, model
-    ) VALUES (?, ?, ?, ?, ?, ?)
+        file_id, chunk_index, start_offset, end_offset,
+        chunk_type, ast_node_type, ast_node_name, ast_depth,
+        embedding, model
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """
 
     model_name = config.EMBED_MODEL
@@ -430,12 +413,14 @@ ON CONFLICT(path) DO UPDATE SET
                 continue
 
             token_count = len(encoding.encode(text))
-            chunk_specs = _token_chunks(
+            chunk_specs = build_chunk_specs(
+                rel,
                 encoding,
                 text,
                 CHUNK_MAX_TOKENS,
                 CHUNK_OVERLAP_TOKENS,
             )
+            assign_chunk_indices(chunk_specs)
             vectors: list[list[float]] = []
             try:
                 for spec in chunk_specs:
@@ -478,6 +463,7 @@ ON CONFLICT(path) DO UPDATE SET
                 conn.execute("DELETE FROM chunks WHERE file_id = ?", (file_id,))
                 for spec, vec in zip(chunk_specs, vectors, strict=True):
                     blob = _embedding_vector_to_blob(vec)
+                    depth = spec.get("ast_depth")
                     conn.execute(
                         insert_chunk_sql,
                         (
@@ -485,6 +471,10 @@ ON CONFLICT(path) DO UPDATE SET
                             int(spec["chunk_index"]),
                             int(spec["start_token"]),
                             int(spec["end_token"]),
+                            str(spec["chunk_type"]),
+                            spec.get("ast_node_type"),
+                            spec.get("ast_node_name"),
+                            int(depth) if depth is not None else None,
                             blob,
                             model_name,
                         ),

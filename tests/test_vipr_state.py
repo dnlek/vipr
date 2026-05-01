@@ -82,6 +82,26 @@ class TestViprState(unittest.TestCase):
                 ).fetchone()[0]
                 assert n_chunks >= 1
 
+    def test_python_file_stores_ast_chunk_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "m.py").write_text("def a():\n    return 1\n", encoding="utf-8")
+            sync_vipr_file_index(root)
+            with sqlite3.connect(vipr_db_path(root)) as conn:
+                row = _row(conn, "m.py")
+                assert row is not None
+                fid = row[0]
+                rows = conn.execute(
+                    "SELECT chunk_type, ast_node_type, ast_node_name, ast_depth "
+                    "FROM chunks WHERE file_id = ? ORDER BY chunk_index",
+                    (fid,),
+                ).fetchall()
+                assert any(r[0] == "ast" for r in rows)
+                ast = next(r for r in rows if r[0] == "ast")
+                assert ast[1] == "FunctionDef"
+                assert ast[2] == "a"
+                assert ast[3] == 0
+
     def test_git_tracked_and_untracked_respect_gitignore(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
