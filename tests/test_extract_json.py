@@ -30,3 +30,9 @@ Thanks."""
 ```"""
         out = extract_json(raw)
         assert out["args"]["end"] == 5
+
+    def test_repair_missing_opening_quote_on_first_key(self):
+        """LLM typo: {tool": ...} instead of {"tool": ...}."""
+        raw = '{tool": "get_code", "args": {"path": "lopr/cli.py"}}'
+        out = extract_json(raw)
+        assert out == {"tool": "get_code", "args": {"path": "lopr/cli.py"}}

@@ -227,6 +227,22 @@ def preview_unparsed_response(raw: str, max_chars: int = 6000) -> str:
     )
 
 
+def _repair_common_json_typos(text: str) -> str:
+    """
+    Fix frequent LLM mistakes that look like JSON but fail json.loads.
+
+    Example: `{tool": "x"}` is missing the opening quote before the first key — must be
+    `{"tool": "x"}`.
+    """
+    return re.sub(
+        r"^(\s*)\{\s*([A-Za-z_]\w*)\"(\s*:)",
+        r'\1{"\2"\3',
+        text,
+        count=1,
+        flags=re.MULTILINE,
+    )
+
+
 def _balanced_brace_slice(text: str, open_ch: str, close_ch: str) -> str | None:
     """First JSON object or array slice with balanced delimiters (strings honor escapes)."""
     start = text.find(open_ch)
@@ -260,7 +276,7 @@ def _balanced_brace_slice(text: str, open_ch: str, close_ch: str) -> str | None:
 def extract_json(raw: str) -> Any | None:
     if not raw:
         return None
-    text = _strip_thinking_markers(raw).strip()
+    text = _repair_common_json_typos(_strip_thinking_markers(raw).strip())
     try:
         return json.loads(text)
     except json.JSONDecodeError:
@@ -268,11 +284,13 @@ def extract_json(raw: str) -> Any | None:
 
     for slicer in (("{", "}"), ("[", "]")):
         cand = _balanced_brace_slice(text, slicer[0], slicer[1])
-        if cand:
-            try:
-                return json.loads(cand)
-            except json.JSONDecodeError:
-                continue
+        if not cand:
+            continue
+        cand = _repair_common_json_typos(cand)
+        try:
+            return json.loads(cand)
+        except json.JSONDecodeError:
+            continue
 
     for pattern in [
         r"```(?:json)?\s*([\s\S]*?)```",
@@ -282,7 +300,7 @@ def extract_json(raw: str) -> Any | None:
         m = re.search(pattern, text)
         if m:
             try:
-                return json.loads(m.group(1).strip())
+                return json.loads(_repair_common_json_typos(m.group(1).strip()))
             except json.JSONDecodeError:
                 continue
     return None
