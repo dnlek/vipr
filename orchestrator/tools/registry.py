@@ -1,0 +1,23 @@
+"""Assembled tool registry for the agent loop."""
+
+from __future__ import annotations
+
+from orchestrator.tools.get_code import ENTRY as _get_code
+from orchestrator.tools.get_function import ENTRY as _get_function
+from orchestrator.tools.get_lines import ENTRY as _get_lines
+from orchestrator.tools.run_command import ENTRY as _run_command
+from orchestrator.tools.run_linter import ENTRY as _run_linter
+from orchestrator.tools.run_tests import ENTRY as _run_tests
+from orchestrator.tools.search_file import ENTRY as _search_file
+from orchestrator.tools.search_repo import ENTRY as _search_repo
+
+TOOL_REGISTRY: dict[str, dict] = {
+    "get_code": _get_code,
+    "get_function": _get_function,
+    "get_lines": _get_lines,
+    "search_file": _search_file,
+    "search_repo": _search_repo,
+    "run_command": _run_command,
+    "run_tests": _run_tests,
+    "run_linter": _run_linter,
+}

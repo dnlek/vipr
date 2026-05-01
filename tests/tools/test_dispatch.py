@@ -1,0 +1,71 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from orchestrator.tools import TOOL_REGISTRY, build_tools_prompt, execute_tool
+from orchestrator.tools._constants import IMPLEMENT_TOOLS, PLAN_TOOLS, REVIEW_TOOLS
+
+
+class TestExecuteTool(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.work_dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_unknown_tool_error(self):
+        result = execute_tool("nonexistent", {}, self.work_dir)
+        assert "Error" in result and "nonexistent" in result
+
+    def test_dispatches_get_code(self):
+        (self.work_dir / "x.py").write_text("# content")
+        result = execute_tool("get_code", {"path": "x.py"}, self.work_dir)
+        assert "# content" in result
+
+    def test_handler_exception_returns_error_string(self):
+        with patch.dict(TOOL_REGISTRY, {"bad_tool": {
+            "description": "test",
+            "params": {},
+            "handler": lambda *a, **kw: 1 / 0,
+        }}):
+            result = execute_tool("bad_tool", {}, self.work_dir)
+        assert "Error" in result
+
+
+class TestBuildToolsPrompt(unittest.TestCase):
+    def test_all_tools_included_by_default(self):
+        prompt = build_tools_prompt()
+        for name in TOOL_REGISTRY:
+            assert name in prompt
+
+    def test_subset_filters_tools(self):
+        prompt = build_tools_prompt(["get_code", "search_repo"])
+        assert "get_code" in prompt
+        assert "search_repo" in prompt
+        assert "run_command" not in prompt
+
+    def test_empty_subset_returns_empty(self):
+        prompt = build_tools_prompt([])
+        assert prompt == ""
+
+    def test_tool_call_format_shown(self):
+        prompt = build_tools_prompt(["get_code"])
+        assert '"tool"' in prompt
+
+    def test_plan_tools_subset(self):
+        prompt = build_tools_prompt(PLAN_TOOLS)
+        assert "get_code" in prompt
+        assert "run_command" not in prompt
+        assert "run_tests" not in prompt
+
+    def test_implement_tools_has_run_tools(self):
+        prompt = build_tools_prompt(IMPLEMENT_TOOLS)
+        assert "run_tests" in prompt
+        assert "run_linter" in prompt
+
+    def test_review_tools_no_run(self):
+        prompt = build_tools_prompt(REVIEW_TOOLS)
+        assert "run_command" not in prompt
+        assert "run_tests" not in prompt

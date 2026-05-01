@@ -1,0 +1,23 @@
+"""Shared limits and tool-name lists for agent phases."""
+
+MAX_FILE_CHARS = 8000
+MAX_SEARCH_RESULTS = 30
+MAX_CMD_CHARS = 3000
+
+AGENT_TEST_FAILURES_TO_SHOW = 2
+AGENT_LINTER_ISSUES_TO_SHOW = 10
+AGENT_TEST_MSG_CHARS = 100
+AGENT_LINTER_MSG_CHARS = 90
+
+PLAN_TOOLS = ["get_code", "get_function", "search_repo", "search_file"]
+IMPLEMENT_TOOLS = [
+    "get_code",
+    "get_function",
+    "get_lines",
+    "search_file",
+    "search_repo",
+    "run_command",
+    "run_tests",
+    "run_linter",
+]
+REVIEW_TOOLS = ["get_code", "get_function", "get_lines", "search_file", "search_repo"]

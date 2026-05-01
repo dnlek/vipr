@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import sys
 from pathlib import Path
 
 from lopr.config import Config, OrchestratorCliConfig
@@ -68,6 +70,9 @@ Per-project config (.orchestrator.toml in work-dir or tasks-file dir):
 
 Scoring: each reviewer gives 0-10 (0=no issues, 10=critical).
 PR approved when mean per-reviewer score <= --threshold (default 3.0).
+
+Debug one agent tool (short output on stdout):
+  lopr tool TOOL_NAME --help
         """,
     )
     parser.add_argument("--work-dir", default=".", help="Working directory")
@@ -174,6 +179,91 @@ PR approved when mean per-reviewer score <= --threshold (default 3.0).
     return parser
 
 
+def _tool_cli_kv_pairs(pairs: list[str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for item in pairs:
+        if "=" not in item:
+            raise SystemExit(f"Invalid --arg (expected KEY=VALUE): {item!r}")
+        k, _, v = item.partition("=")
+        k, v = k.strip(), v.strip()
+        if not k:
+            raise SystemExit(f"Invalid --arg: {item!r}")
+        out[k] = v
+    return out
+
+
+def _apply_orchestrator_config_for_tool_cli(work_dir: Path, allow_run_command: bool) -> None:
+    """Minimal orchestrator.config setup so run_tests / run_linter / run_command behave."""
+    from orchestrator import config as oc
+    from orchestrator.config import load_config_file
+
+    oc.WORK_DIR = work_dir.resolve()
+    cfg = load_config_file([oc.WORK_DIR])
+    cmds = cfg.get("commands", {})
+    tool_cfg = cfg.get("tools", {})
+    oc.GIT_CMD = cmds.get("git", tool_cfg.get("git_cmd", "git"))
+    oc.GH_CMD = cmds.get("gh", tool_cfg.get("gh_cmd", "gh"))
+    oc.CYCLE_TOOLS = cfg.get("cycle", {}).get("tools", [])
+    agent_cfg = cfg.get("agent", {})
+    oc.AGENT_ALLOW_RUN_COMMAND = allow_run_command or agent_cfg.get("allow_run_command", False)
+
+
+def main_tool(argv: list[str]) -> None:
+    """Run a single agent tool and print its return string (for debugging)."""
+    from orchestrator.tools import execute_tool
+    from orchestrator.tools.registry import TOOL_REGISTRY
+
+    parser = argparse.ArgumentParser(
+        prog="lopr tool",
+        description=(
+            "Run one orchestrator agent tool and print its string result. "
+            "Uses .orchestrator.toml in --work-dir for cycle tools / allow_run_command when relevant."
+        ),
+    )
+    parser.add_argument(
+        "tool_name",
+        choices=sorted(TOOL_REGISTRY.keys()),
+        help="Registered tool name",
+    )
+    parser.add_argument(
+        "--work-dir",
+        type=Path,
+        default=Path("."),
+        help="Project root (default: current directory)",
+    )
+    parser.add_argument("--branch", default="", help="Branch placeholder for run_tests / run_linter")
+    parser.add_argument("--task-id", default="", help="Task id placeholder for cycle tools")
+    parser.add_argument(
+        "-a",
+        "--arg",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Tool argument (repeatable); merged after --args-json",
+    )
+    parser.add_argument(
+        "--args-json",
+        default=None,
+        help='JSON object for tool args (merged first), e.g. \'{"path":"src/x.py"}\'',
+    )
+    parser.add_argument(
+        "--allow-run-command",
+        action="store_true",
+        help="Enable run_command shell (overrides .orchestrator.toml for this invocation)",
+    )
+    ns = parser.parse_args(argv)
+    work_dir = ns.work_dir.resolve()
+    _apply_orchestrator_config_for_tool_cli(work_dir, ns.allow_run_command)
+
+    tool_args: dict = {}
+    if ns.args_json:
+        tool_args.update(json.loads(ns.args_json))
+    tool_args.update(_tool_cli_kv_pairs(ns.arg))
+
+    out = execute_tool(ns.tool_name, tool_args, work_dir, ns.branch, ns.task_id)
+    print(out, end="" if out.endswith("\n") else "\n")
+
+
 def parse_orchestrator_args(argv: list[str] | None = None) -> OrchestratorCliConfig:
     ns = build_orchestrator_arg_parser().parse_args(argv)
 
@@ -213,10 +303,15 @@ def parse_orchestrator_args(argv: list[str] | None = None) -> OrchestratorCliCon
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Console script entry: parse CLI and run the orchestrator."""
+    """Console script entry: orchestrator run, or ``lopr tool …`` for debugging."""
+    argv_list = list(sys.argv[1:] if argv is None else argv)
+    if argv_list and argv_list[0] == "tool":
+        main_tool(argv_list[1:])
+        return
+
     from orchestrator.__main__ import run_orchestrator
 
-    run_orchestrator(parse_orchestrator_args(argv))
+    run_orchestrator(parse_orchestrator_args(argv_list))
 
 
 if __name__ == "__main__":
