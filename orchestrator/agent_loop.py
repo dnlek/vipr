@@ -92,8 +92,9 @@ def run_agent_loop(
                 retry += (
                     ' For plan: final JSON must match the planner schema: "intent", "summary", '
                     '"targets" (list of {path, action, instructions}), optional '
-                    '"context_chunks" (list of {path, chunk_index}) — no markdown fences, '
-                    "no prose outside JSON strings."
+                    '"context_chunks" (list of {path, chunk_index}). Use intent '
+                    '"answer_question" for pure Q&A (targets may be []). '
+                    "No markdown fences, no prose outside JSON strings."
                 )
             elif tag == "ask":
                 retry += (

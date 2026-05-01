@@ -43,7 +43,7 @@ from .github import (
     github_configured,
 )
 from .llm import check_ollama, load_project_docs, ollama_chat_json
-from .planner import plan_task
+from .planner import is_answer_question_intent, plan_task
 from .progress import StatusAwareHandler
 from .repo_map import build_repo_map
 from .reviewer import run_all_reviews
@@ -274,6 +274,131 @@ def run_preflight_checks(need_gh: bool) -> None:
             raise RuntimeError(f"{len(errors)} pre-flight check(s) failed — see above")
 
 
+def _implement_via_planner_ask(task: dict, plan: dict) -> dict:
+    """Planner classified the task as Q&A — run ask-style completion, no repo edits."""
+    from .agent_loop import run_agent_loop
+    from .tools import ASK_TOOLS, build_tools_prompt
+
+    log.info(
+        "Planner intent is Q&A (%r) — switching to ask flow (no code edits)",
+        plan.get("intent"),
+    )
+    embedded_repo_map = "" if config.AGENT_TOOLS_ENABLED else build_repo_map(config.WORK_DIR)
+
+    user_msg = f"Question: {task['title']}\n\n{task.get('description', '')}"
+    user_msg += (
+        "\n\n--- Planner ---\n"
+        f"The planner classified this as informational only (intent: {plan.get('intent')}). "
+        "Answer from the repository; do not propose file edits or new files."
+    )
+    if plan.get("summary"):
+        user_msg += f"\n\nPlanner summary: {plan['summary']}"
+    targets = plan.get("targets") or []
+    if targets:
+        user_msg += "\n\nPaths the planner suggests inspecting (read/search only; no edits):"
+        for t in targets[:24]:
+            if not isinstance(t, dict) or not t.get("path"):
+                continue
+            user_msg += f"\n- {t.get('path')}"
+            for line in (t.get("instructions") or [])[:4]:
+                user_msg += f"\n    • {line}"
+    ctx_specs = [
+        c
+        for c in (plan.get("context_chunks") or [])
+        if isinstance(c, dict) and c.get("path")
+    ]
+    if ctx_specs:
+        snippets = fetch_context_chunk_snippets(config.WORK_DIR, ctx_specs)
+        user_msg += "\n\n--- Planner context chunks ---"
+        for sn in snippets:
+            p = sn.get("path", "")
+            ci = sn.get("chunk_index", 0)
+            if sn.get("error"):
+                user_msg += f"\n\n### {p} [chunk_index={ci}]\n(error: {sn['error']})"
+            else:
+                meta = []
+                if sn.get("chunk_type"):
+                    meta.append(f"type={sn['chunk_type']}")
+                if sn.get("ast_node_name"):
+                    meta.append(f"name={sn['ast_node_name']}")
+                head = f"### {p} [chunk_index={ci}"
+                if meta:
+                    head += ", " + ", ".join(meta)
+                head += "]\n"
+                user_msg += "\n\n" + head + (sn.get("text") or "")
+    if config.PROJECT_PROFILE is not None:
+        profile_ctx = config.PROJECT_PROFILE.as_context_str()  # type: ignore[union-attr]
+        if profile_ctx:
+            user_msg += f"\n\n{profile_ctx}"
+    if embedded_repo_map:
+        user_msg += f"\n\n{embedded_repo_map}"
+    elif config.AGENT_TOOLS_ENABLED:
+        user_msg += (
+            "\n\nRanked Python paths are not inlined here. Call the repo_map tool if you "
+            'need an overview (optional args: {"keyword": "substring"}).'
+        )
+    if not config.AGENT_TOOLS_ENABLED:
+        user_msg += (
+            "\n\nNote: Agent file tools are disabled — use the planner summary, path hints, "
+            "and any embedded repo map above only."
+        )
+    if config.PROJECT_CONTEXT:
+        user_msg = (
+            "PROJECT ARCHITECTURE AND CONSTRAINTS (read carefully):\n"
+            f"{config.PROJECT_CONTEXT}\n\n{'─'*60}\n\n{user_msg}"
+        )
+
+    if config.AGENT_TOOLS_ENABLED:
+        ask_system = (
+            ASK_SYSTEM
+            + "\n\nUse tools to inspect the repository before answering.\n\n"
+            + build_tools_prompt(ASK_TOOLS)
+        )
+        messages = [
+            {"role": "system", "content": ask_system},
+            {"role": "user", "content": user_msg},
+        ]
+        raw = run_agent_loop(
+            messages,
+            work_dir=config.WORK_DIR,
+            branch=f"task/{task['id']}",
+            task_id=task["id"],
+            tag="ask",
+        )
+    else:
+        ask_system = ASK_SYSTEM + (
+            "\n\nNo file-read tools — answer from the planner summary, path hints, "
+            "embedded repo map, and project context only."
+        )
+        messages = [
+            {"role": "system", "content": ask_system},
+            {"role": "user", "content": user_msg},
+        ]
+        raw = ollama_chat_json(messages, temperature=0.1, tag="ask")
+
+    if not raw or not isinstance(raw, dict):
+        log.error("Planner Q&A flow: no parseable JSON result")
+        return {"new_files": [], "edits": [], "summary": "ask parse error", "notes": ""}
+
+    answer = raw.get("answer")
+    if not isinstance(answer, str) or not answer.strip():
+        log.error('Planner Q&A flow: missing or empty "answer" in JSON')
+        return {"new_files": [], "edits": [], "summary": "ask missing answer", "notes": ""}
+
+    print(answer)
+    _prog.phase_detail("Planner Q&A: answer printed to stdout")
+
+    a = answer.strip()
+    summary_store = a[:500] + ("…" if len(a) > 500 else "")
+    return {
+        "new_files": [],
+        "edits": [],
+        "summary": summary_store,
+        "notes": "planner intent: answer_question",
+        "ask_completed": True,
+    }
+
+
 def implement(task: dict) -> dict:
     log.info("Implementing: %s", task["title"])
     embedded_repo_map = "" if config.AGENT_TOOLS_ENABLED else build_repo_map(config.WORK_DIR)
@@ -281,6 +406,8 @@ def implement(task: dict) -> dict:
     # Planning pass: identifies which files to touch and the approach.
     # The plan's file list drives targeted file content loading, keeping context small.
     plan = plan_task(task, embedded_repo_map)
+    if is_answer_question_intent(plan.get("intent")):
+        return _implement_via_planner_ask(task, plan)
 
     # Paths to focus (no full bodies — implement uses tools to read files).
     explicit = list(dict.fromkeys(fp for fp in (task.get("files") or []) if fp))
@@ -775,6 +902,23 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
             from .github import gh_fetch_pr_comments
             pr_context = gh_fetch_pr_comments(pr_number) if use_gh and pr_number else None
             result = apply_fixes(task, current_files, cycles[-1]["reviews"], pr_context=pr_context)
+
+        if result.get("ask_completed"):
+            log.info(
+                "Task finished as planner Q&A — no edits or reviews; answer was printed to stdout."
+            )
+            return save_task_summary(
+                task,
+                [{
+                    "cycle": 1,
+                    "total_score": 0.0,
+                    "avg_score": 0.0,
+                    "reviews": [],
+                    "sha": None,
+                    "summary": result.get("summary", ""),
+                }],
+                "good_to_go",
+            )
 
         raw_new_files = filter_gitignored(result.get("new_files", []))
         raw_edits = result.get("edits", [])

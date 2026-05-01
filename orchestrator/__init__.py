@@ -36,7 +36,7 @@ from .llm import (
     extract_json,
     ollama_chat,
 )
-from .planner import PLAN_SYSTEM, plan_task
+from .planner import INTENT_ANSWER_QUESTION, PLAN_SYSTEM, is_answer_question_intent, plan_task
 from .repo_map import build_repo_map
 from .reviewer import run_all_reviews, run_review
 from .screenshots import run_playwright_screenshots
@@ -95,7 +95,7 @@ def format_prerequisite_comment(unmerged_prs: list[int], cycle: int) -> str:
     )
 
 
-__all__ = [
+__all__ = [  # noqa: RUF022  — grouped by area, not strict alphabetical order
     # config
     "DEFAULT_MAX_CYCLES",
     "DEFAULT_MODEL",
@@ -117,8 +117,10 @@ __all__ = [
     # repo_map
     "build_repo_map",
     # planner
-    "plan_task",
+    "INTENT_ANSWER_QUESTION",
     "PLAN_SYSTEM",
+    "is_answer_question_intent",
+    "plan_task",
     # tools
     "TOOL_REGISTRY",
     "PLAN_TOOLS",

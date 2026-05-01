@@ -3,9 +3,26 @@ from pathlib import Path
 from unittest.mock import patch
 
 from orchestrator import config
-from orchestrator.planner import _as_str_list, _empty_plan, _parse_plan, plan_task
+from orchestrator.planner import (
+    _as_str_list,
+    _empty_plan,
+    _parse_plan,
+    is_answer_question_intent,
+    plan_task,
+)
 
 _EMPTY_EXPECT = {"intent": "", "summary": "", "targets": [], "context_chunks": []}
+
+
+class TestIsAnswerQuestionIntent(unittest.TestCase):
+    def test_canonical_and_aliases(self):
+        assert is_answer_question_intent("answer_question")
+        assert is_answer_question_intent("ANSWER_QUESTION")
+        assert is_answer_question_intent("answer-question")
+        assert is_answer_question_intent("qa")
+        assert is_answer_question_intent("ask_only")
+        assert not is_answer_question_intent("modify_code")
+        assert not is_answer_question_intent("")
 
 
 class TestAsStrList(unittest.TestCase):
@@ -95,6 +112,18 @@ class TestParsePlan(unittest.TestCase):
         assert plan["summary"] == ""
         assert plan["targets"] == []
         assert plan["context_chunks"] == []
+
+    def test_answer_question_intent_preserved(self):
+        plan = _parse_plan(
+            {
+                "intent": "answer_question",
+                "summary": "Explain logging",
+                "targets": [],
+                "context_chunks": [],
+            }
+        )
+        assert plan["intent"] == "answer_question"
+        assert plan["summary"] == "Explain logging"
 
     def test_invalid_action_normalized_to_update(self):
         import tempfile

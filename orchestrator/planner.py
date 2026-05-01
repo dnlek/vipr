@@ -8,6 +8,9 @@ log = logging.getLogger(__name__)
 
 _TOOLS_SUFFIX = "\n\nUse tools to inspect relevant files before producing the plan JSON."
 
+# When the task is informational only (explain, list, describe) and must NOT change the repo:
+INTENT_ANSWER_QUESTION = "answer_question"
+
 PLAN_SYSTEM = """\
 You are a software planner. Describe intent and per-file work as structured JSON. Do NOT write
 implementation code in the plan. Keep string values concise (no long prose paragraphs).
@@ -32,10 +35,15 @@ Return ONLY a valid JSON object:
 }
 
 Rules:
-- "intent": short label for the kind of work (e.g. ``modify_code``, ``add_tests``, ``refactor``).
+- "intent": short label for the kind of work. Use ``modify_code``, ``add_tests``, ``refactor``,
+  etc. when the task requires **editing** the repository. Use ``answer_question`` when the task is
+  **informational only** (explain how something works, list options, describe behavior, answer
+  "what/where/how/why" **without** changing code or adding files). For ``answer_question``:
+  set ``targets`` to [] or optional paths **only as reading hints** (no create/update work);
+  ``context_chunks`` may point at relevant slices to cite.
 - "summary": required high-level description the implementer reads first.
 - "targets": each entry is one file to create or change. Use repo-relative paths from repo_map /
-  tools only (do not invent paths).
+  tools only (do not invent paths). Omit or use [] when intent is ``answer_question``.
 - "action": one of ``create`` (new file), ``update`` (existing file only), ``create_or_update``.
   Use ``update`` only when the path already exists.
 - "instructions": ordered list of imperative steps scoped to that file (roughly 1-12 strings each
@@ -188,6 +196,12 @@ def _parse_plan(result: object) -> dict[str, Any]:
         preview,
     )
     return plan
+
+
+def is_answer_question_intent(intent: object) -> bool:
+    """True when the planner classified the task as Q&A (no repo edits)."""
+    s = str(intent or "").strip().lower().replace("-", "_")
+    return s in {INTENT_ANSWER_QUESTION, "qa", "question_only", "ask_only", "informational"}
 
 
 def _as_str_list(value: object) -> list[str]:
