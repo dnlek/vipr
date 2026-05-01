@@ -217,7 +217,7 @@ def main_tool(argv: list[str]) -> None:
         prog="lopr tool",
         description=(
             "Run one orchestrator agent tool and print its string result. "
-            "Uses .orchestrator.toml in --work-dir for cycle tools / allow_run_command when relevant."
+            "Reads .orchestrator.toml in --work-dir for cycle tools and allow_run_command."
         ),
     )
     parser.add_argument(
@@ -228,10 +228,14 @@ def main_tool(argv: list[str]) -> None:
     parser.add_argument(
         "--work-dir",
         type=Path,
-        default=Path("."),
-        help="Project root (default: current directory)",
+        default=None,
+        help="Project root (default: current working directory)",
     )
-    parser.add_argument("--branch", default="", help="Branch placeholder for run_tests / run_linter")
+    parser.add_argument(
+        "--branch",
+        default="",
+        help="Branch placeholder for run_tests / run_linter",
+    )
     parser.add_argument("--task-id", default="", help="Task id placeholder for cycle tools")
     parser.add_argument(
         "-a",
@@ -252,7 +256,7 @@ def main_tool(argv: list[str]) -> None:
         help="Enable run_command shell (overrides .orchestrator.toml for this invocation)",
     )
     ns = parser.parse_args(argv)
-    work_dir = ns.work_dir.resolve()
+    work_dir = (ns.work_dir or Path.cwd()).resolve()
     _apply_orchestrator_config_for_tool_cli(work_dir, ns.allow_run_command)
 
     tool_args: dict = {}

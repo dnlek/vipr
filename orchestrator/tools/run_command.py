@@ -20,15 +20,16 @@ def run(args: dict, work_dir: Path, **_kwargs: object) -> str:
         r = subprocess.run(
             cmd, shell=True, capture_output=True, text=True, timeout=30, cwd=work_dir
         )
+    except subprocess.TimeoutExpired:
+        return "Error: command timed out after 30s"
+    except Exception as e:
+        return f"Error: {e}"
+    else:
         out = (r.stdout + r.stderr).strip()
         if len(out) > MAX_CMD_CHARS:
             half = MAX_CMD_CHARS // 2
             out = out[:half] + "\n... [truncated] ...\n" + out[-half:]
         return out or f"(exit {r.returncode}, no output)"
-    except subprocess.TimeoutExpired:
-        return "Error: command timed out after 30s"
-    except Exception as e:
-        return f"Error: {e}"
 
 
 ENTRY = {

@@ -28,7 +28,9 @@ def _truncate_msg(msg: str, max_len: int) -> str:
     return one[: max_len - 3] + "..."
 
 
-def _first_py_trace_line(text: str, start_idx: int, window: int = 2000) -> tuple[str | None, str | None]:
+def _first_py_trace_line(
+    text: str, start_idx: int, window: int = 2000
+) -> tuple[str | None, str | None]:
     """First `path.py:lineno:` style line after a failure (pytest traceback)."""
     chunk = text[start_idx : start_idx + window]
     m = re.search(
