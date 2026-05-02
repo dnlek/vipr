@@ -15,7 +15,28 @@ from .base import ChatResult
 
 log = logging.getLogger(__name__)
 
-_DEFAULT_MODEL = "gemini-1.5-flash"
+# Default when neither config nor call passes a model (1.5 short names often 404 on v1beta now).
+_DEFAULT_MODEL = "gemini-2.0-flash"
+
+# Google periodically renames / retires ids; map common old CLI/TOML values to working ones.
+_GEMINI_MODEL_ALIASES: dict[str, str] = {
+    "gemini-1.5-flash": "gemini-2.0-flash",
+    "gemini-1.5-flash-latest": "gemini-2.0-flash",
+    "gemini-1.5-flash-8b": "gemini-2.0-flash",
+    "gemini-pro": "gemini-2.0-flash",
+}
+
+
+def _normalize_gemini_model_id(raw: str) -> str:
+    m = raw.strip()
+    if m.startswith("models/"):
+        m = m[len("models/") :]
+    key = m.lower()
+    mapped = _GEMINI_MODEL_ALIASES.get(key)
+    if mapped and mapped != m:
+        log.info("gemini: remapping model id %r -> %r", raw.strip(), mapped)
+        return mapped
+    return m
 
 
 def _build_payload(
@@ -66,9 +87,7 @@ def chat(
         raise RuntimeError(
             "Google/Gemini API key missing: set [llm.api_keys] google=… or GOOGLE_API_KEY"
         )
-    m = (model or config.MODEL or _DEFAULT_MODEL).strip()
-    if m.startswith("models/"):
-        m = m[len("models/") :]
+    m = _normalize_gemini_model_id(model or config.MODEL or _DEFAULT_MODEL)
     url = (
         "https://generativelanguage.googleapis.com/v1beta/models/"
         f"{m}:generateContent?key={quote(key, safe='')}"
@@ -76,7 +95,13 @@ def chat(
     body = _build_payload(messages, temperature, max_tokens)
     resp = requests.post(url, json=body, timeout=900)
     if not resp.ok:
-        log.warning("gemini error %s: %s", resp.status_code, resp.text[:2000])
+        hint = ""
+        if resp.status_code == 404:
+            hint = (
+                " — model id may be retired for v1beta; try `gemini-2.0-flash` or "
+                "`GET https://generativelanguage.googleapis.com/v1beta/models?key=...`"
+            )
+        log.warning("gemini error %s%s: %s", resp.status_code, hint, resp.text[:2000])
     resp.raise_for_status()
     data = resp.json()
     texts: list[str] = []

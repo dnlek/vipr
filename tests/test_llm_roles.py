@@ -3,7 +3,11 @@
 import unittest
 
 from orchestrator import config
-from orchestrator.llm_roles import apply_llm_config_section, resolve_effective_llm
+from orchestrator.llm_roles import (
+    apply_llm_config_section,
+    parse_prefixed_model,
+    resolve_effective_llm,
+)
 
 
 class TestLlmRoles(unittest.TestCase):
@@ -11,6 +15,7 @@ class TestLlmRoles(unittest.TestCase):
         config.LLM_PROVIDER = config.DEFAULT_LLM_PROVIDER
         config.MODEL = config.DEFAULT_MODEL
         config.PLAN_MODEL = ""
+        config.PLAN_LLM_PROVIDER = ""
         config.LLM_API_KEYS = {}
         config.LLM_ROLE_OVERRIDES = {}
 
@@ -49,3 +54,30 @@ class TestLlmRoles(unittest.TestCase):
         )
         self.assertEqual(config.LLM_API_KEYS.get("openai"), "sk-test")
         self.assertEqual(config.LLM_PROVIDER, "openai")
+
+
+class TestParsePrefixedModel(unittest.TestCase):
+    def test_google_gemini(self) -> None:
+        p, m = parse_prefixed_model("google:gemini-1.5-flash")
+        self.assertEqual(p, "google")
+        self.assertEqual(m, "gemini-1.5-flash")
+
+    def test_ollama_tag_with_colons(self) -> None:
+        p, m = parse_prefixed_model("ollama:qwen3.6:35b-q8_0")
+        self.assertEqual(p, "ollama")
+        self.assertEqual(m, "qwen3.6:35b-q8_0")
+
+    def test_unknown_prefix_passthrough(self) -> None:
+        p, m = parse_prefixed_model("qwen:7b")
+        self.assertIsNone(p)
+        self.assertEqual(m, "qwen:7b")
+
+    def test_planner_uses_plan_llm_provider(self) -> None:
+        config.LLM_PROVIDER = "ollama"
+        config.MODEL = "default-m"
+        config.PLAN_MODEL = "plan-m"
+        config.PLAN_LLM_PROVIDER = "google"
+        config.LLM_ROLE_OVERRIDES = {}
+        p, m = resolve_effective_llm("planner", None)
+        self.assertEqual(p, "google")
+        self.assertEqual(m, "plan-m")

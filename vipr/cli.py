@@ -55,7 +55,24 @@ def _add_orchestrator_shared_arguments(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Branch that PRs target (default: same as --base-branch)",
     )
-    parser.add_argument("--model", default=DEFAULT_MODEL, help="Ollama model name")
+    parser.add_argument(
+        "--model",
+        default=DEFAULT_MODEL,
+        help=(
+            "LLM model id, or ``provider:model`` (e.g. ``google:gemini-2.0-flash``) to set backend "
+            "and model together. Ignored as a provider hint when ``--llm-provider`` is also set."
+        ),
+    )
+    parser.add_argument(
+        "--llm-provider",
+        default=None,
+        metavar="NAME",
+        help=(
+            "Backend for all phases unless overridden in [llm.roles]: "
+            "ollama | openai | anthropic | google (aliases: gpt, claude, gemini). "
+            "Default: from [llm] / LLM_PROVIDER env / ollama."
+        ),
+    )
     parser.add_argument(
         "--threshold",
         type=float,
@@ -94,7 +111,10 @@ def _add_orchestrator_shared_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--plan-model",
         default=None,
-        help="Ollama model for planning (default: same as --model)",
+        help=(
+            "Planning model id only, or ``provider:model`` for a planner-specific backend "
+            "(default: same as --model)"
+        ),
     )
     parser.add_argument(
         "--no-agent-tools",
@@ -363,6 +383,7 @@ def _orchestrator_config_from_namespace(
         base_branch=ns.base_branch,
         pr_base=ns.pr_base,
         model=ns.model,
+        llm_provider=ns.llm_provider,
         threshold=ns.threshold,
         max_cycles=ns.max_cycles,
         only=tup(ns.only),

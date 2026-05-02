@@ -93,7 +93,7 @@ GITHUB_ISSUE_LABELS: list[str] = []
 GITHUB_ISSUE_STATE: str = "open"
 MODEL: str = DEFAULT_MODEL
 LLM_PROVIDER: str = DEFAULT_LLM_PROVIDER
-# From ~/.vipr/config.toml + .vipr.toml [llm.api_keys] — keys: openai, anthropic, google (optional ollama)
+# From ~/.config/vipr/config.toml + .vipr.toml [llm.api_keys] — keys: openai, anthropic, google (optional ollama)
 LLM_API_KEYS: dict[str, str] = {}
 # [llm.roles.<name>] with optional provider + model; roles: planner, implement, review, ask, fix, tool_fix, edit
 LLM_ROLE_OVERRIDES: dict[str, dict[str, str]] = {}
@@ -113,6 +113,8 @@ MAX_TOOL_FIX_ATTEMPTS: int = 2
 PLAN_ENABLED: bool = True
 # Model used for planning; empty string means fall back to MODEL
 PLAN_MODEL: str = ""
+# Set when PLAN_MODEL / --plan-model uses ``provider:model`` (planner-only backend)
+PLAN_LLM_PROVIDER: str = ""
 
 # Agentic tool-use loop (ReAct style) — opt-in
 AGENT_TOOLS_ENABLED: bool = True
@@ -135,8 +137,8 @@ GH_ENABLED: bool = True
 
 
 def user_vipr_config_path() -> Path:
-    """Global defaults: ``~/.vipr/config.toml`` (optional)."""
-    return Path.home() / ".vipr" / "config.toml"
+    """Global defaults: ``~/.config/vipr/config.toml`` (optional)."""
+    return Path.home() / ".config" / "vipr" / "config.toml"
 
 
 def _deep_merge_dict(base: dict, overlay: dict) -> dict:
@@ -154,7 +156,7 @@ def load_config_file(search_dirs: list[Path]) -> dict:
     """
     Load and merge TOML config: user file first, then each ``.vipr.toml`` under *search_dirs*.
 
-    Order: ``~/.vipr/config.toml`` (if present), then each ``search_dirs`` entry in order
+    Order: ``~/.config/vipr/config.toml`` (if present), then each ``search_dirs`` entry in order
     (later paths override earlier keys at the same nesting level).
     """
     merged: dict = {}

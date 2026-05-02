@@ -12,6 +12,32 @@ from .providers import normalize_llm_provider_id, resolve_provider_name
 
 log = logging.getLogger(__name__)
 
+_CANONICAL_PROVIDERS = frozenset({"ollama", "openai", "anthropic", "google"})
+
+
+def parse_prefixed_model(model: str | None) -> tuple[str | None, str]:
+    """
+    Split ``provider:model_id`` when *provider* is a known backend.
+
+    Only the **first** ``:`` is a separator (Ollama tags may contain further colons).
+
+    Returns ``(canonical_provider_or_none, model_or_full_string)``.
+    Unknown heads (e.g. ``qwen:7b``) return ``(None, original)`` so Ollama-style ids work.
+    """
+    if model is None:
+        return None, ""
+    raw = str(model).strip()
+    if not raw or ":" not in raw:
+        return None, raw
+    head, _, tail = raw.partition(":")
+    head, tail = head.strip(), tail.lstrip()
+    if not head or not tail:
+        return None, raw
+    cand = normalize_llm_provider_id(head)
+    if cand in _CANONICAL_PROVIDERS:
+        return cand, tail
+    return None, raw
+
 # Canonical role keys (TOML may use "executor" as alias for implement)
 ROLE_ALIASES: dict[str, str] = {
     "executor": "implement",
@@ -41,7 +67,12 @@ def _normalize_roles_table(raw: dict[str, Any]) -> dict[str, dict[str, str]]:
             entry["provider"] = str(p).strip().lower()
         m = val.get("model")
         if m is not None and str(m).strip():
-            entry["model"] = str(m).strip()
+            mp, mn = parse_prefixed_model(str(m).strip())
+            if mp:
+                entry.setdefault("provider", mp)
+                entry["model"] = mn
+            else:
+                entry["model"] = str(m).strip()
         if entry:
             out[rk] = entry
     return out
@@ -104,6 +135,8 @@ def resolve_effective_llm(
     raw_prov = (override.get("provider") or "").strip()
     if raw_prov:
         provider = resolve_provider_name(raw_prov)
+    elif role_key == "planner" and (getattr(config, "PLAN_LLM_PROVIDER", "") or "").strip():
+        provider = resolve_provider_name(getattr(config, "PLAN_LLM_PROVIDER", "").strip())
     else:
         provider = resolve_provider_name(None)
 

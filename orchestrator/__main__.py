@@ -1328,6 +1328,16 @@ def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
     )
     config.GITHUB_ISSUE_STATE = cli_cfg.issue_state or gh_cfg.get("issue_state", "open")
     config.MODEL = cli_cfg.model
+    cli_model_provider: str | None = None
+    from .llm_roles import apply_llm_config_section, parse_prefixed_model
+
+    # ``google:gemini-…`` on --model sets default backend unless --llm-provider is also passed
+    if not (getattr(cli_cfg, "llm_provider", None) and str(cli_cfg.llm_provider).strip()):
+        _prov_main, _name_main = parse_prefixed_model(config.MODEL)
+        if _prov_main:
+            config.MODEL = _name_main
+            cli_model_provider = _prov_main
+
     config.MAX_CYCLES = cli_cfg.max_cycles
     config.THRESHOLD = cli_cfg.threshold
     pr_base = cli_cfg.pr_base or gh_cfg.get("pr_base") or None
@@ -1352,14 +1362,26 @@ def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
     config.PLAN_ENABLED = not cli_cfg.no_plan
     config.GIT_ENABLED = not cli_cfg.no_git
     config.GH_ENABLED = not cli_cfg.no_gh
-    config.PLAN_MODEL = cli_cfg.plan_model or cfg.get("models", {}).get("plan", "")
+    _plan_src = cli_cfg.plan_model or cfg.get("models", {}).get("plan", "") or ""
+    config.PLAN_MODEL = str(_plan_src).strip() if _plan_src else ""
+    config.PLAN_LLM_PROVIDER = ""
+    _prov_plan, _name_plan = parse_prefixed_model(config.PLAN_MODEL)
+    if _prov_plan:
+        config.PLAN_MODEL = _name_plan
+        config.PLAN_LLM_PROVIDER = _prov_plan
+
     config.EMBED_MODEL = cfg.get("models", {}).get("embed", config.EMBED_MODEL)
-    from .llm_roles import apply_llm_config_section
 
     apply_llm_config_section(
         cfg.get("llm") or {},
         env_provider=os.environ.get("LLM_PROVIDER", "").strip(),
     )
+    from .providers import resolve_provider_name
+
+    if getattr(cli_cfg, "llm_provider", None) and str(cli_cfg.llm_provider).strip():
+        config.LLM_PROVIDER = resolve_provider_name(str(cli_cfg.llm_provider).strip())
+    elif cli_model_provider:
+        config.LLM_PROVIDER = resolve_provider_name(cli_model_provider)
     agent_cfg = cfg.get("agent", {})
     config.AGENT_TOOLS_ENABLED = cli_cfg.agent_tools
     if "tools_enabled" in agent_cfg:
