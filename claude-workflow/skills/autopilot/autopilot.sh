@@ -13,7 +13,7 @@ Options (each overrides the env var in brackets):
   --branch daily|current  daily: autopilot/<date> (default); current: stay on checked-out branch, never main/master [BRANCH]
   --on-idle quit|repl|ask|wait  when nothing to do: quit; repl opens /approve if gates wait, then exits; ask (default) opens /approve in a remote-control session (phone-reachable), then resumes ticking after you exit it; wait polls again [ON_IDLE]
   --once                  single tick [ONCE=1]
-  --rc                    start interactive sessions (hub, chat, ask/repl) with remote control, phone-reachable [RC=1]
+  --rc[=NAME]             start interactive sessions (hub, chat, ask/repl) with remote control, phone-reachable; NAME defaults to autopilot-<dir> [RC=1|NAME]
   --continue              resume the last claude session in this folder in those sessions [CONT=1]
   --five-cap PCT          pause until reset at this % of the 5h window (default 80) [FIVE_CAP]
   --week-cap PCT          same for the weekly window (default 85) [WEEK_CAP]
@@ -31,6 +31,7 @@ while [ $# -gt 0 ]; do
     init|status|chat|hub) sub=$1;;
     --once) ONCE=1;;
     --rc) RC=1;;
+    --rc=*) RC=${1#--rc=}; [ -n "$RC" ] || RC=1;;
     --continue) CONT=1;;
     --branch|--on-idle|--five-cap|--week-cap|--idle-sleep|--limit-sleep|--model|--budget)
       [ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 2; }
@@ -46,7 +47,7 @@ cd "$dir" || exit 1
 if [ -t 1 ]; then B=$'\e[1m'; D=$'\e[2m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; C=$'\e[36m'; Z=$'\e[0m'; else B= D= G= Y= R= C= Z=; fi
 say() { printf '%s%s%s %s\n' "$D" "$(date +%H:%M:%S)" "$Z" "$*"; }   # timestamped line
 rule() { printf '%s── %s ─────────────────────────────%s\n' "$D" "$*" "$Z"; }
-RC_NAME="autopilot-$(basename "$PWD")"
+RC_NAME="autopilot-$(basename "$PWD")"; [ "${RC:-1}" = 1 ] || RC_NAME=$RC   # RC=1 → default name, else RC is the name
 cl() { claude ${RC:+--remote-control "$RC_NAME"} ${CONT:+--continue} "$@"; }   # interactive claude; --rc / --continue opt-in
 # session [prompt]: interactive remote-control claude; exits itself once a skill touches .autopilot/session.done
 session() {
@@ -132,7 +133,8 @@ if [ "$sub" = hub ]; then
   loop >> .autopilot/live.log 2>&1 & lp=$!
   trap 'kill $lp 2>/dev/null; pkill -P $lp 2>/dev/null' EXIT
   say "hub: ticks run in background (tail -f .autopilot/live.log); events appear in the session ($RC_NAME)"
-  cl --model "${HUB_MODEL:-sonnet}" "You are the autopilot hub for this project. First, load the Monitor tool (ToolSearch select:Monitor) and run it on: tail -n0 -F .autopilot/events.log (timeout_ms 1800000; re-arm whenever it expires). Each event: reply with ONE short line, no tool calls, unless it says gates waiting: then start /design (kind design) or /approve with me. I may type anytime (often from a phone): /todo <request>, /design, /approve, questions. After any /todo or todo.md edit, run: touch .autopilot/WAKE. Autopilot ticks are separate headless processes: never do tick work or spawn agents for it yourself. Now: arm the monitor, then say 'hub ready' with the current open-step count (grep -c '\[ \]' todo.md)." </dev/tty
+  hub_rules="You are the autopilot hub for this project: a chat front-end to a background tick loop. Events arrive from .autopilot/events.log (Monitor). Event: reply with ONE short line, no tool calls; 'gates waiting' → start /design (kind design) or /approve with the user. Messages from the user: (1) QUESTION (status, why, how, what's next, code) → answer directly, read-only (todo.md, .autopilot/, git log, grep/Read); be brief. (2) REQUEST TO DO SOMETHING → never do the work yourself and never edit source: run the /todo skill to plan it into todo.md (ungated unless it truly needs the user), then touch .autopilot/WAKE so the next tick runs it, and reply with the item id + 'queued'. When later events show its tick/agents finishing, say so in one line with the id. Design or open-ended asks → /design. (3) If unsure which, ask one short question. Ticks are separate headless processes: never spawn agents for tick work."
+  cl --model "${HUB_MODEL:-sonnet}" --append-system-prompt "$hub_rules" "Load the Monitor tool (ToolSearch select:Monitor) and arm it on: tail -n0 -F .autopilot/events.log (timeout_ms 1800000; re-arm whenever it expires). Then say 'hub ready' with the open-step count (grep -c '\\[ \\]' todo.md)." </dev/tty
   exit 0
 fi
 loop
