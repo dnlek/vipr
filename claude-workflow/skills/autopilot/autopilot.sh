@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Usage: autopilot.sh [project-dir]   Stop: touch .autopilot/STOP
+# Usage: autopilot.sh [init|status] [project-dir]  (dir defaults to CWD)   Stop: touch .autopilot/STOP
 # Env: BRANCH=current (work on the checked-out branch instead of autopilot/<date>; never main/master); FIVE_CAP (% of 5h window, default 80) and WEEK_CAP (% of weekly, default 85) pause the loop until the window resets; ONCE=1 (single tick); ON_IDLE=quit|repl|wait (default quit; repl opens interactive /approve when gates wait); IDLE_SLEEP (s, 3600, wait only), LIMIT_SLEEP (s, 1800), MODEL (haiku)
 set -u
+sub=""; case "${1:-}" in init|status) sub=$1; shift;; esac
 cd "${1:-.}" || exit 1
+[ -n "$sub" ] && exec claude -p "/autopilot $sub" --model "${MODEL:-haiku}" --permission-mode acceptEdits --allowedTools "Bash(git *) Bash(ls *) Bash(grep *)"
 mkdir -p .autopilot
 # usage.json = latest rate_limit_event windows {five_hour,seven_day:{utilization,resetsAt}}; stale (reset passed) counts as 0
 pct() { jq -r --arg k "$1" --argjson n "$(date +%s)" '(.[$k] // {}) | if (.resetsAt // 0) > $n then ((.utilization // 0)*1000|floor/10) else 0 end' .autopilot/usage.json 2>/dev/null || echo 0; }
