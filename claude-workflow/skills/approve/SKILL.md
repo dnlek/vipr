@@ -13,4 +13,5 @@ model: haiku
    - Approve → append `approved <date>` to the step in todo.md; for `## Review` entries mark `[x]`; delete the packet. For **spend/prod write**, approval only unlocks the step: the next autopilot tick runs it, never this skill.
    - Skip → mark the step `[~] skipped <date>`, delete the packet.
    - Change → edit the step text as given, delete the packet.
-5. Output ≤5 lines: n approved, n skipped, `→ next autopilot tick runs: <ids>`.
+5. Packets with `kind: design` aren't yours: leave them for `/design`. If no packets remain, `touch .autopilot/session.done` (autopilot.sh then closes this session and resumes ticks; skip when gates remain).
+6. Output ≤5 lines: n approved, n skipped, `→ next autopilot tick runs: <ids>`.
