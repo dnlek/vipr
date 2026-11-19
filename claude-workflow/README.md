@@ -3,7 +3,7 @@ Personal Claude Code workflow: `/todo` → `/next` / `/next-batch` → `/ship`, 
 
 Install: `./install.sh` (symlinks into `~/.claude`, `autopilot` into `~/.local/bin`). Edit files here; changes are live.
 
-- `skills/` — todo, next, next-batch, ship, commit, skip, what-next, unblock, audit, debt, approve, autopilot (+ `autopilot.sh`, `progress.jq`)
+- `skills/` — todo, next, next-batch, ship, commit, skip, what-next, unblock, audit, debt, approve, design, merge, deploy-preview, deploy-prod (user-invoked only; queue the act for the next autopilot tick via `.autopilot/commands/`, `now` runs inline; commands from `.autopilot/config.json` `commands.{preview,prod,rollback}` or npm `deploy-preview`/`deploy`/`rollback`), autopilot (+ `autopilot.sh`, `progress.jq`)
 - `agents/` — code-writer, auditor, todo-manager, scout, reviewer, indexer, learner
 
 Autopilot: `autopilot [dir]`. Env: `BRANCH=current`, `ON_IDLE=quit|repl|wait`, `FIVE_CAP`, `WEEK_CAP`, `MODEL`, `ONCE=1`. Per-project state in `<project>/.autopilot/` (config.json, sensors.md). `autopilot hub` = always-on session (`--rc[=NAME]` adds remote control, `--continue` resumes the last session here) (ticks run in background, events stream into it via Monitor, type there to /todo, /design, /approve; log: `.autopilot/live.log`). `autopilot chat` opens a phone-reachable session any time (`/todo`, `/design`). Idle with gates → `/design` (design packets) or `/approve`; both close themselves when done. Stop: `touch .autopilot/STOP`.

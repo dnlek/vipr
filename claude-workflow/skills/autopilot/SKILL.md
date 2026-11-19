@@ -51,4 +51,4 @@ State: `todo.md` + `.autopilot/` (`config.json`, `state.json`, `log.md`, `shots/
 Before each numbered step above, print one line ≤100 chars: `<n>/9 <what you're about to do>` (e.g. `4/9 sensor gsc: scanning Search Console`). Autopilot.sh shows these plus every tool call live.
 
 ## Hard rules
-No auth, payments, force-push, or main-branch writes. DB migrations only for a step that records `approved <date>` (give it via `/approve`): write the migration file + tests on the branch and apply it to the LOCAL db only (`--local`); remote/prod apply stays a user action. Executors: sonnet (haiku if mechanical). 2 failed rounds → `[~]`. Never read more than the step's lines of todo.md.
+No auth, payments, force-push, or main-branch writes (user-queued release commands in `.autopilot/commands/` are run by autopilot.sh, never by a tick). DB migrations only for a step that records `approved <date>` (give it via `/approve`): write the migration file + tests on the branch and apply it to the LOCAL db only (`--local`); remote/prod apply stays a user action. Executors: sonnet (haiku if mechanical). 2 failed rounds → `[~]`. Never read more than the step's lines of todo.md.

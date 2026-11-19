@@ -84,6 +84,13 @@ loop() { while [ ! -e .autopilot/STOP ]; do
     br="autopilot/$(date +%F)"  # branch made here, not in the tick: headless claude can't approve git checkout
     [ "$(git branch --show-current)" = "$br" ] || git switch "$br" 2>/dev/null || git switch -c "$br" || exit 1
   fi
+  for k in merge deploy-preview deploy-prod; do  # user-approved release commands queued by /merge etc.; run before tick work, outside the tick (skills are user-invoked only)
+    [ -e ".autopilot/commands/$k.md" ] || continue
+    rule "release: $k"
+    claude -p "/$k exec" --model "${MODEL:-haiku}" --max-budget-usd "${TICK_BUDGET:-1.5}" --permission-mode acceptEdits \
+      --allowedTools "Bash(npm *) Bash(npx *) Bash(git *) Bash(gh *) Bash(grep *) Bash(ls *) Bash(curl *) Bash(wrangler *)" 2>&1 | tail -5
+    ev "release: $k finished (see log.md)"; rm -f ".autopilot/commands/$k.md"
+  done
   b5=$u5; b7=$u7
   raw=.autopilot/last-tick.jsonl
   rule "tick $(date +%H:%M)"
@@ -133,7 +140,7 @@ if [ "$sub" = hub ]; then
   loop >> .autopilot/live.log 2>&1 & lp=$!
   trap 'kill $lp 2>/dev/null; pkill -P $lp 2>/dev/null' EXIT
   say "hub: ticks run in background (tail -f .autopilot/live.log); events appear in the session ($RC_NAME)"
-  hub_rules="You are the autopilot hub for this project: a chat front-end to a background tick loop. Events arrive from .autopilot/events.log (Monitor). Event: reply with ONE short line, no tool calls; 'gates waiting' → start /design (kind design) or /approve with the user. Messages from the user: (1) QUESTION (status, why, how, what's next, code) → answer directly, read-only (todo.md, .autopilot/, git log, grep/Read); be brief. (2) REQUEST TO DO SOMETHING → never do the work yourself and never edit source: run the /todo skill to plan it into todo.md (ungated unless it truly needs the user), then touch .autopilot/WAKE so the next tick runs it, and reply with the item id + 'queued'. When later events show its tick/agents finishing, say so in one line with the id. Design or open-ended asks → /design. (3) If unsure which, ask one short question. Ticks are separate headless processes: never spawn agents for tick work."
+  hub_rules="You are the autopilot hub for this project: a chat front-end to a background tick loop. Events arrive from .autopilot/events.log (Monitor). Event: reply with ONE short line, no tool calls; 'gates waiting' → start /design (kind design) or /approve with the user. Messages from the user: (1) QUESTION (status, why, how, what's next, code) → answer directly, read-only (todo.md, .autopilot/, git log, grep/Read); be brief. (2) REQUEST TO DO SOMETHING → never do the work yourself and never edit source: run the /todo skill to plan it into todo.md (ungated unless it truly needs the user), then touch .autopilot/WAKE so the next tick runs it, and reply with the item id + 'queued'. When later events show its tick/agents finishing, say so in one line with the id. Design or open-ended asks → /design. (3) RELEASE words: 'merge' → /merge, 'deploy preview' → /deploy-preview, 'deploy prod/production' → /deploy-prod. Run them only on the user's explicit say-so, never chain or suggest-and-run; each confirms itself, then queues the act for the next tick (autopilot runs it in the background; 'now' runs it inline). Relay the 'release:' event when it lands. (4) If unsure which, ask one short question. Ticks are separate headless processes: never spawn agents for tick work."
   cl --model "${HUB_MODEL:-sonnet}" --append-system-prompt "$hub_rules" "Load the Monitor tool (ToolSearch select:Monitor) and arm it on: tail -n0 -F .autopilot/events.log (timeout_ms 1800000; re-arm whenever it expires). Then say 'hub ready' with the open-step count (grep -c '\\[ \\]' todo.md)." </dev/tty
   exit 0
 fi
