@@ -1,30 +1,34 @@
-import argparse
 import json
 import logging
 import os
 import signal
 import sys
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 
+from vipr.config import OrchestratorCliConfig
+
 from . import config
-from .config import DEFAULT_MAX_CYCLES, DEFAULT_MODEL, DEFAULT_THRESHOLD, load_config_file
+from . import progress as _prog
+from .autodetect import detect_project
+from .config import load_config_file
 from .editor import apply_edits, retry_edits_with_llm, split_large_edits
 from .executor import (
     _run,
-    check_python_syntax,
     commit_all,
     create_task_branch,
     ensure_git_repo,
+    failures_have_actionable_output,
+    filter_failures_lint_to_touched,
     filter_gitignored,
     get_diff,
+    log_git_diff_stat,
     merge_files,
     run_tools,
     squash_branch_commits,
     write_files,
 )
-from .repo_map import build_repo_map
-from .planner import plan_task
 from .github import (
     detect_github_owner_repo,
     fetch_github_issues,
@@ -38,11 +42,13 @@ from .github import (
     gh_push_branch,
     github_configured,
 )
-from .autodetect import detect_project
-from . import progress as _prog
+from .llm import check_llm, load_project_docs, ollama_chat_json
+from .planner import is_answer_question_intent, plan_task
 from .progress import StatusAwareHandler
-from .llm import check_ollama, load_project_docs, ollama_chat_json
+from .repo_map import build_repo_map
 from .reviewer import run_all_reviews
+from .syntax_check import SOURCE_SYNTAX_SUFFIXES, check_syntax
+from .vipr_state import fetch_context_chunk_snippets, sync_vipr_file_index
 
 log = logging.getLogger(__name__)
 
@@ -50,7 +56,28 @@ IMPL_SYSTEM = """\
 You are an expert software engineer. Implement the task completely and correctly.
 Be concise: no explanations, no comments in code unless essential, no filler text.
 
+Task priority:
+- Deliver what the user asked for first (renames, refactors, features). Use search_repo, the
+  repo_map tool, or the path list to find every occurrence if the task is project-wide (e.g.
+  rename a string or identifier everywhere it must change). When the planner lists
+  context_chunks with ``path`` + ``chunk_index``, use the **get_chunk_text** tool to load those
+  slices from the vipr index before editing.
+- Do not spend the cycle on unrelated style or lint preferences unless the task explicitly says so.
+
 Output rules:
+- The prompt does NOT include full file bodies. Read and search code with your tools (repo_map,
+  get_chunk_text, get_code, get_lines, search_file, search_repo, move_path) before proposing edits;
+  copy verbatim
+  search strings from tool output. Use repo_map for a ranked list of Python paths (import
+  frequency); pass keyword to prioritize paths and files containing that substring. Use move_path
+  only for renames/moves inside the repo (both paths repo-relative).
+- If a path already exists in the repo (or appears in the file list / repo_map output), you MUST use
+  "edits" with search/replace blocks — never put that path under "new_files". Full-file
+  "new_files" overwrites for existing modules are wrong for renames/refactors and will break the tree.
+- For renames (packages, dirs, imports, strings): use many small "edits" across the right files;
+  do not invent a replacement implementation of an unrelated module.
+- On the final turn, respond with ONLY the JSON object — no preamble, no markdown fences, no
+  prose before or after the JSON.
 - Files that do NOT yet exist → "new_files" with full content.
 - Files that already exist (visible in the repo map) → "edits" with search/replace blocks.
   * "search" MUST be an EXACT verbatim substring copied from the current file content.
@@ -71,6 +98,29 @@ Return ONLY a valid JSON object — no prose, no markdown outside the JSON:
   "summary": "one-line description of what was implemented",
   "notes": "one sentence: key decisions or trade-offs only"
 }"""
+
+ASK_SYSTEM = """\
+You are an expert software engineer answering questions about this repository.
+Be accurate: use tools to read and search the codebase before concluding. If the repo does not
+contain enough evidence, say so briefly instead of guessing.
+
+This mode is read-only — you do not edit files, run tests, or run shell commands.
+
+Output rules:
+- Use repo_map, get_chunk_text, get_code, get_function, get_lines, search_file, and search_repo
+  as needed. Prefer citing what you actually saw in tool output.
+- On the final turn, respond with ONLY a JSON object — no preamble, no markdown fences wrapping
+  the whole reply, no prose before or after the JSON.
+
+Return ONLY a valid JSON object:
+{
+  "answer": "<direct answer to the question; plain text or light markdown inside this string>",
+  "sources": [
+    {"path": "relative/path.py", "note": "optional short note"}
+  ]
+}
+
+"sources" may be omitted or an empty list if nothing specific was needed."""
 
 FIX_SYSTEM = """\
 You are an expert software engineer addressing code review feedback.
@@ -101,8 +151,18 @@ Return ONLY a valid JSON object:
 
 TOOL_FIX_SYSTEM = """\
 You are an expert software engineer. Tool execution produced errors that must be fixed.
-The tool output below is ground truth — fix exactly what it reports, nothing more.
-Use the file content provided to write exact verbatim search strings.
+The tool output below is ground truth.
+
+Scope (critical):
+- For linter output: fix ONLY issues in files listed under paths edited this cycle. Never edit
+  other files for lint/style unless the user task explicitly asks for repo-wide lint cleanup.
+- Fix ONLY violations shown in the tool output for the files whose full content was included.
+- If the user task (see Task title) is unfinished (e.g. a rename), complete that task in the SAME
+  files you touch for the errors — do not ignore the task to chase style-only churn elsewhere.
+- Prefer the smallest edit that resolves each reported issue. Do not reformat or restyle code
+  that has no reported problem on those lines.
+- Do not convert f-strings to %-formatting (or the reverse) unless the linter output explicitly
+  flags that exact line and rule.
 
 Output rules:
 - Changes to existing files → "edits" with search/replace blocks.
@@ -122,6 +182,29 @@ Return ONLY a valid JSON object:
   ],
   "summary": "one-line description of what was fixed"
 }"""
+
+
+def _prioritize_paths_for_tool_fix(
+    mentioned: set[str],
+    touched_py: list[str] | None,
+    *,
+    overflow_cap: int = 12,
+    no_touch_cap: int = 20,
+) -> list[str]:
+    """Prefer paths touched this cycle so lint-fix does not load the whole repo."""
+    if not mentioned:
+        return []
+    touched_list = list(touched_py or [])
+    seen: set[str] = set()
+    priority: list[str] = []
+    for p in touched_list:
+        if p in mentioned and p not in seen:
+            priority.append(p)
+            seen.add(p)
+    rest = sorted(p for p in mentioned if p not in seen)
+    if priority:
+        return priority + rest[:overflow_cap]
+    return rest[:no_touch_cap]
 
 
 def _sigint_handler(signum: int, frame: object) -> None:
@@ -145,7 +228,7 @@ def run_preflight_checks(need_gh: bool) -> None:
     if r.returncode != 0:
         errors.append(
             f"git command not found: '{config.GIT_CMD}'. "
-            "Set --git-cmd or [commands] git in .orchestrator.toml"
+            "Set --git-cmd or [commands] git in .vipr.toml"
         )
     else:
         log.info("git OK: %s", r.stdout.strip())
@@ -155,7 +238,7 @@ def run_preflight_checks(need_gh: bool) -> None:
         if r.returncode != 0:
             errors.append(
                 f"gh command not found: '{config.GH_CMD}'. "
-                "Install from cli.github.com or set --gh-cmd / [commands] gh in .orchestrator.toml"
+                "Install from cli.github.com or set --gh-cmd / [commands] gh in .vipr.toml"
             )
         else:
             log.info("gh OK: %s", r.stdout.splitlines()[0].strip())
@@ -191,41 +274,253 @@ def run_preflight_checks(need_gh: bool) -> None:
             raise RuntimeError(f"{len(errors)} pre-flight check(s) failed — see above")
 
 
-def implement(task: dict) -> dict:
-    log.info("Implementing: %s", task["title"])
-    repo_map = build_repo_map(config.WORK_DIR)
+def _implement_via_planner_ask(task: dict, plan: dict) -> dict:
+    """Planner classified the task as Q&A — run ask-style completion, no repo edits."""
+    from .agent_loop import run_agent_loop
+    from .tools import ASK_TOOLS, build_tools_prompt
 
-    # Planning pass: identifies which files to touch and the approach.
-    # The plan's file list drives targeted file content loading, keeping context small.
-    plan = plan_task(task, repo_map)
+    log.info(
+        "Planner intent is Q&A (%r) — switching to ask flow (no code edits)",
+        plan.get("intent"),
+    )
+    embedded_repo_map = "" if config.AGENT_TOOLS_ENABLED else build_repo_map(config.WORK_DIR)
 
-    # Load full content only for files the planner identified + any explicitly listed in task.
-    files_to_load: list[str] = list(plan["files_to_touch"])
-    for fp in task.get("files", []):
-        if fp not in files_to_load:
-            files_to_load.append(fp)
-
-    context_blocks = ""
-    for fp in files_to_load:
-        p = config.WORK_DIR / fp
-        if p.exists():
-            context_blocks += f"\n\n--- {fp} (existing) ---\n{p.read_text(encoding='utf-8')}"
-
-    user_msg = f"Task: {task['title']}\n\n{task['description']}"
-    if plan["approach"]:
-        user_msg += f"\n\nApproach: {plan['approach']}"
-    if plan["notes"]:
-        user_msg += f"\nNotes: {plan['notes']}"
-    if plan["new_files"]:
-        user_msg += f"\nNew files to create: {', '.join(plan['new_files'])}"
+    user_msg = f"Question: {task['title']}\n\n{task.get('description', '')}"
+    user_msg += (
+        "\n\n--- Planner ---\n"
+        f"The planner classified this as informational only (intent: {plan.get('intent')}). "
+        "Answer from the repository; do not propose file edits or new files."
+    )
+    if plan.get("summary"):
+        user_msg += f"\n\nPlanner summary: {plan['summary']}"
+    targets = plan.get("targets") or []
+    if targets:
+        user_msg += "\n\nPaths the planner suggests inspecting (read/search only; no edits):"
+        for t in targets[:24]:
+            if not isinstance(t, dict) or not t.get("path"):
+                continue
+            user_msg += f"\n- {t.get('path')}"
+            for line in (t.get("instructions") or [])[:4]:
+                user_msg += f"\n    • {line}"
+    ctx_specs = [
+        c
+        for c in (plan.get("context_chunks") or [])
+        if isinstance(c, dict) and c.get("path")
+    ]
+    if ctx_specs:
+        snippets = fetch_context_chunk_snippets(config.WORK_DIR, ctx_specs)
+        user_msg += "\n\n--- Planner context chunks ---"
+        for sn in snippets:
+            p = sn.get("path", "")
+            ci = sn.get("chunk_index", 0)
+            if sn.get("error"):
+                user_msg += f"\n\n### {p} [chunk_index={ci}]\n(error: {sn['error']})"
+            else:
+                meta = []
+                if sn.get("chunk_type"):
+                    meta.append(f"type={sn['chunk_type']}")
+                if sn.get("ast_node_name"):
+                    meta.append(f"name={sn['ast_node_name']}")
+                head = f"### {p} [chunk_index={ci}"
+                if meta:
+                    head += ", " + ", ".join(meta)
+                head += "]\n"
+                user_msg += "\n\n" + head + (sn.get("text") or "")
     if config.PROJECT_PROFILE is not None:
         profile_ctx = config.PROJECT_PROFILE.as_context_str()  # type: ignore[union-attr]
         if profile_ctx:
             user_msg += f"\n\n{profile_ctx}"
-    if repo_map:
-        user_msg += f"\n\n{repo_map}"
-    if context_blocks:
-        user_msg += f"\n\nFile content (use verbatim for search strings):{context_blocks}"
+    if embedded_repo_map:
+        user_msg += f"\n\n{embedded_repo_map}"
+    elif config.AGENT_TOOLS_ENABLED:
+        user_msg += (
+            "\n\nRanked Python paths are not inlined here. Call the repo_map tool if you "
+            'need an overview (optional args: {"keyword": "substring"}).'
+        )
+    if not config.AGENT_TOOLS_ENABLED:
+        user_msg += (
+            "\n\nNote: Agent file tools are disabled — use the planner summary, path hints, "
+            "and any embedded repo map above only."
+        )
+    if config.PROJECT_CONTEXT:
+        user_msg = (
+            "PROJECT ARCHITECTURE AND CONSTRAINTS (read carefully):\n"
+            f"{config.PROJECT_CONTEXT}\n\n{'─'*60}\n\n{user_msg}"
+        )
+
+    if config.AGENT_TOOLS_ENABLED:
+        ask_system = (
+            ASK_SYSTEM
+            + "\n\nUse tools to inspect the repository before answering.\n\n"
+            + build_tools_prompt(ASK_TOOLS)
+        )
+        messages = [
+            {"role": "system", "content": ask_system},
+            {"role": "user", "content": user_msg},
+        ]
+        raw = run_agent_loop(
+            messages,
+            work_dir=config.WORK_DIR,
+            branch=f"task/{task['id']}",
+            task_id=task["id"],
+            tag="ask",
+            role="ask",
+        )
+    else:
+        ask_system = ASK_SYSTEM + (
+            "\n\nNo file-read tools — answer from the planner summary, path hints, "
+            "embedded repo map, and project context only."
+        )
+        messages = [
+            {"role": "system", "content": ask_system},
+            {"role": "user", "content": user_msg},
+        ]
+        raw = ollama_chat_json(messages, temperature=0.1, tag="ask", role="ask")
+
+    if not raw or not isinstance(raw, dict):
+        log.error("Planner Q&A flow: no parseable JSON result")
+        return {"new_files": [], "edits": [], "summary": "ask parse error", "notes": ""}
+
+    answer = raw.get("answer")
+    if not isinstance(answer, str) or not answer.strip():
+        log.error('Planner Q&A flow: missing or empty "answer" in JSON')
+        return {"new_files": [], "edits": [], "summary": "ask missing answer", "notes": ""}
+
+    print(answer)
+    _prog.phase_detail("Planner Q&A: answer printed to stdout")
+
+    a = answer.strip()
+    summary_store = a[:500] + ("…" if len(a) > 500 else "")
+    return {
+        "new_files": [],
+        "edits": [],
+        "summary": summary_store,
+        "notes": "planner intent: answer_question",
+        "ask_completed": True,
+    }
+
+
+def implement(task: dict) -> dict:
+    log.info("Implementing: %s", task["title"])
+    embedded_repo_map = "" if config.AGENT_TOOLS_ENABLED else build_repo_map(config.WORK_DIR)
+
+    # Planning pass: identifies which files to touch and the approach.
+    # The plan's file list drives targeted file content loading, keeping context small.
+    plan = plan_task(task, embedded_repo_map)
+    if is_answer_question_intent(plan.get("intent")):
+        return _implement_via_planner_ask(task, plan)
+
+    # Paths to focus (no full bodies — implement uses tools to read files).
+    explicit = list(dict.fromkeys(fp for fp in (task.get("files") or []) if fp))
+    target_paths: list[str] = []
+    for t in plan.get("targets") or []:
+        if isinstance(t, dict) and t.get("path"):
+            target_paths.append(str(t["path"]).replace("\\", "/").strip().lstrip("./"))
+    target_paths = list(dict.fromkeys(target_paths))
+    ctx_paths: list[str] = []
+    for c in plan.get("context_chunks") or []:
+        if isinstance(c, dict) and c.get("path"):
+            ctx_paths.append(str(c["path"]).replace("\\", "/").strip().lstrip("./"))
+    ctx_paths = list(dict.fromkeys(ctx_paths))
+    merged_paths = explicit + [p for p in target_paths if p not in set(explicit)]
+    merged_paths += [p for p in ctx_paths if p not in set(merged_paths)]
+    files_to_load = merged_paths
+
+    file_hints: list[str] = []
+    seen_hints: set[str] = set()
+    for seq in (target_paths, ctx_paths, explicit):
+        for p in seq:
+            if p not in seen_hints:
+                seen_hints.add(p)
+                file_hints.append(p)
+            if len(file_hints) >= 3:
+                break
+        if len(file_hints) >= 3:
+            break
+
+    path_lines: list[str] = []
+    for fp in files_to_load:
+        exists = (config.WORK_DIR / fp).exists()
+        suffix = "" if exists else "  (not on disk yet — create if needed)"
+        path_lines.append(f"  - {fp}{suffix}")
+
+    paths_section = ""
+    if path_lines:
+        paths_section = (
+            "\n\nPlanner / task paths to consider (read contents with repo_map, get_code, "
+            "get_lines, search_file, search_repo, or move_path — "
+            "file bodies are NOT inlined here):\n"
+            + "\n".join(path_lines[:200])
+            + ("\n  … (paths truncated)" if len(path_lines) > 200 else "")
+        )
+
+    user_msg = f"Task: {task['title']}\n\n{task['description']}"
+    if file_hints:
+        joined = ", ".join(file_hints)
+        log.info("Planner file hints (top 3): %s", joined)
+        user_msg += f"\n\nTop file hints: {joined}"
+    if plan.get("intent"):
+        user_msg += f"\n\nPlanner intent: {plan['intent']}"
+    if plan.get("summary"):
+        user_msg += f"\nPlanner summary: {plan['summary']}"
+    targets = plan.get("targets") or []
+    if targets:
+        user_msg += "\n\nPlanner targets (do in a sensible order; instructions are per file):"
+        for i, t in enumerate(targets, start=1):
+            if not isinstance(t, dict):
+                continue
+            p = str(t.get("path", "")).replace("\\", "/")
+            act = str(t.get("action", "update"))
+            user_msg += f"\n\n--- Target {i}: {p} ({act}) ---"
+            for j, line in enumerate(t.get("instructions") or [], start=1):
+                user_msg += f"\n  {j}. {line}"
+    if paths_section:
+        user_msg += paths_section
+    ctx_specs = [
+        c
+        for c in (plan.get("context_chunks") or [])
+        if isinstance(c, dict) and c.get("path")
+    ]
+    if ctx_specs:
+        snippets = fetch_context_chunk_snippets(config.WORK_DIR, ctx_specs)
+        user_msg += "\n\n--- Planner context chunks (indexed snippets) ---"
+        for sn in snippets:
+            p = sn.get("path", "")
+            ci = sn.get("chunk_index", 0)
+            if sn.get("error"):
+                user_msg += f"\n\n### {p} [chunk_index={ci}]\n(error: {sn['error']})"
+            else:
+                meta = []
+                if sn.get("chunk_type"):
+                    meta.append(f"type={sn['chunk_type']}")
+                if sn.get("ast_node_name"):
+                    meta.append(f"name={sn['ast_node_name']}")
+                head = f"### {p} [chunk_index={ci}"
+                if meta:
+                    head += ", " + ", ".join(meta)
+                head += "]\n"
+                user_msg += "\n\n" + head + (sn.get("text") or "")
+    if config.PROJECT_PROFILE is not None:
+        profile_ctx = config.PROJECT_PROFILE.as_context_str()  # type: ignore[union-attr]
+        if profile_ctx:
+            user_msg += f"\n\n{profile_ctx}"
+    if embedded_repo_map:
+        user_msg += f"\n\n{embedded_repo_map}"
+    elif config.AGENT_TOOLS_ENABLED:
+        user_msg += (
+            "\n\nRanked Python paths are not inlined here. Call the repo_map tool first if you "
+            'need an overview (optional args: {"keyword": "substring"} — matches in path or '
+            "source rank first, then by hit count and inbound import frequency)."
+        )
+    if not config.AGENT_TOOLS_ENABLED:
+        user_msg += (
+            "\n\nNote: Agent file tools are disabled — full files are still not inlined. "
+            "You only have the repo map and path list above; enable agent tools for reliable "
+            "reads/edits."
+        )
+        log.warning(
+            "implement: AGENT_TOOLS_ENABLED=false — no inlined bodies and no get_code/search tools"
+        )
     if config.PROJECT_CONTEXT:
         user_msg = (
             f"PROJECT ARCHITECTURE AND CONSTRAINTS (read carefully and follow strictly):\n"
@@ -234,14 +529,17 @@ def implement(task: dict) -> dict:
 
     if config.AGENT_TOOLS_ENABLED:
         from .agent_loop import run_agent_loop
-        from .tools import build_tools_prompt, IMPLEMENT_TOOLS
+        from .tools import IMPLEMENT_TOOLS, build_tools_prompt
         impl_system = (
             IMPL_SYSTEM
             + "\n\nUse tools to fetch additional context before producing edits.\n\n"
             + build_tools_prompt(IMPLEMENT_TOOLS)
         )
     else:
-        impl_system = IMPL_SYSTEM
+        impl_system = IMPL_SYSTEM + (
+            "\n\nNo file-read tools are available — you must rely on the repo map and path list "
+            "only; keep edits minimal and well-scoped."
+        )
 
     messages = [
         {"role": "system", "content": impl_system},
@@ -249,18 +547,50 @@ def implement(task: dict) -> dict:
     ]
     total_chars = sum(len(m["content"]) for m in messages)
     log.info(
-        "  context: repo_map=%dch | file_ctx=%dch | proj_ctx=%dch | total≈%dtok | agent_tools=%s",
-        len(repo_map), len(context_blocks), len(config.PROJECT_CONTEXT), total_chars // 4,
+        "  context: repo_map=%dch | path_hints=%dch | proj_ctx=%dch | total≈%dtok | agent_tools=%s",
+        len(embedded_repo_map),
+        len(paths_section),
+        len(config.PROJECT_CONTEXT),
+        total_chars // 4,
         config.AGENT_TOOLS_ENABLED,
     )
+
+    from . import progress as _prog
+
+    rm_note = (
+        f"repo map embedded ({len(embedded_repo_map):,} ch)"
+        if embedded_repo_map
+        else "repo map via repo_map tool (not embedded)"
+    )
+    _prog.phase_detail(
+        f"Prompt: {rm_note}, {len(files_to_load)} path hint(s) "
+        f"({len(paths_section):,} ch) — no full file bodies inlined"
+    )
+    if files_to_load:
+        _prev = ", ".join(files_to_load[:30])
+        if len(files_to_load) > 30:
+            _prev += f", … +{len(files_to_load) - 30} more"
+        _prog.phase_detail(f"Planner/task paths (use tools to read): {_prev}")
+    if config.AGENT_TOOLS_ENABLED:
+        _prog.phase_detail("Agent tools on — each tool call prints as ↳ during implement")
+    else:
+        _prog.phase_detail(
+            "Agent tools off — one long model call; no tool lines until next cycle "
+            "(thinking/preamble logged at INFO when the model returns)"
+        )
 
     if config.AGENT_TOOLS_ENABLED:
         branch = f"task/{task['id']}"
         result = run_agent_loop(
-            messages, work_dir=config.WORK_DIR, branch=branch, task_id=task["id"], tag="implement"
+            messages,
+            work_dir=config.WORK_DIR,
+            branch=branch,
+            task_id=task["id"],
+            tag="implement",
+            role="implement",
         )
     else:
-        result = ollama_chat_json(messages, tag="implement")
+        result = ollama_chat_json(messages, tag="implement", role="implement")
     if not result:
         log.info("Implementation returned no result — skipping cycle")
         return {"new_files": [], "edits": [], "summary": "parse error", "notes": ""}
@@ -278,6 +608,23 @@ def implement(task: dict) -> dict:
         "  implement result: %d new file(s), %d edit(s) — %s",
         len(result.get("new_files", [])), len(result.get("edits", [])), result.get("summary", ""),
     )
+    _nf = result.get("new_files") or []
+    _ed = result.get("edits") or []
+    if _nf:
+        paths = [str(f.get("path", "")) for f in _nf if isinstance(f, dict)]
+        tail = f" …(+{len(paths) - 24} more)" if len(paths) > 24 else ""
+        log.info("  implement new_files paths: %s%s", ", ".join(paths[:24]), tail)
+    if _ed:
+        c = Counter(str(e.get("path", "")) for e in _ed if isinstance(e, dict) and e.get("path"))
+        parts = [f"{p}×{n}" for p, n in sorted(c.items(), key=lambda x: (-x[1], x[0]))[:24]]
+        etail = f" …({len(c) - 24} more paths)" if len(c) > 24 else ""
+        log.info(
+            "  implement edits: %d block(s) over %d path(s) — %s%s",
+            len(_ed),
+            len(c),
+            ", ".join(parts),
+            etail,
+        )
     return result
 
 
@@ -339,7 +686,7 @@ def apply_fixes(
         len(repo_map), len(files_text), len(review_text), total_chars // 4,
     )
 
-    result = ollama_chat_json(messages, temperature=0.15, tag="fix")
+    result = ollama_chat_json(messages, temperature=0.15, tag="fix", role="fix")
     if not result:
         log.warning("Fix response did not parse — skipping")
         return {"new_files": [], "edits": [], "summary": "parse error"}
@@ -360,7 +707,11 @@ def apply_fixes(
     return result
 
 
-def apply_tool_fixes(task: dict, failures: list[dict]) -> dict:
+def apply_tool_fixes(
+    task: dict,
+    failures: list[dict],
+    touched_py: list[str] | None = None,
+) -> dict:
     log.info("Requesting tool-failure fixes for: %s", [f["name"] for f in failures])
     repo_map = build_repo_map(config.WORK_DIR)
 
@@ -372,8 +723,16 @@ def apply_tool_fixes(task: dict, failures: list[dict]) -> dict:
             for m in _re.finditer(r"([\w./\\-]+\.py)(?::\d+)?", text):
                 mentioned.add(m.group(1))
 
+    ordered = _prioritize_paths_for_tool_fix(mentioned, touched_py)
+    if len(ordered) < len(mentioned):
+        log.info(
+            "  tool-fix: file context %d → %d path(s) (touched-this-cycle first; cap spillover)",
+            len(mentioned),
+            len(ordered),
+        )
+
     file_contexts = ""
-    for fp in sorted(mentioned):
+    for fp in ordered:
         p = config.WORK_DIR / fp
         if p.exists():
             file_contexts += f"\n\n--- {fp} ---\n{p.read_text(encoding='utf-8')}"
@@ -386,10 +745,20 @@ def apply_tool_fixes(task: dict, failures: list[dict]) -> dict:
         if f.get("stderr"):
             failures_text += f"```stderr\n{f['stderr']}\n```\n"
 
+    touched_block = ""
+    if touched_py:
+        head = "\n".join(f"  - {p}" for p in touched_py[:48])
+        touched_block = (
+            "Paths edited or syntax-checked this cycle — fix tool errors HERE first "
+            "(do not roam the repo for unrelated cleanups):\n"
+            f"{head}\n\n"
+        )
+
     repo_map_block = f"{repo_map}\n\n" if repo_map else ""
     messages = [
         {"role": "system", "content": TOOL_FIX_SYSTEM},
         {"role": "user", "content": (
+            f"{touched_block}"
             f"{repo_map_block}"
             f"Task: {task['title']}\n\n"
             f"Tool failures to fix (ground truth):\n{failures_text}"
@@ -398,13 +767,16 @@ def apply_tool_fixes(task: dict, failures: list[dict]) -> dict:
     ]
     total_chars = sum(len(m["content"]) for m in messages)
     log.info(
-        "  tool-fix context: %d failing tool(s) | %d file(s) from errors | total≈%dtok",
-        len(failures), len(mentioned), total_chars // 4,
+        "  tool-fix context: %d failing tool(s) | %d file(s) in prompt (%d named in output) | total≈%dtok",
+        len(failures), len(ordered), len(mentioned), total_chars // 4,
     )
 
-    result = ollama_chat_json(messages, temperature=0.1, tag="tool-fix")
+    result = ollama_chat_json(messages, temperature=0.1, tag="tool-fix", role="tool_fix")
     if not result:
-        log.warning("Tool fix response did not parse — no changes")
+        log.warning(
+            "Tool fix response did not parse — no changes "
+            "(see preceding [tool-fix] unparsed raw logs from the LLM layer)",
+        )
         return {"new_files": [], "edits": [], "summary": "parse error"}
     if "files" in result and "new_files" not in result and "edits" not in result:
         result["new_files"] = result.pop("files")
@@ -434,6 +806,71 @@ def save_task_summary(task: dict, cycles: list[dict], status: str) -> dict:
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
     log.info("Task %s → %s", task["id"], status)
     return summary
+
+
+def run_ask_qa(tasks: list[dict]) -> None:
+    """Run a read-only tool loop per task; print the model's ``answer`` field to stdout."""
+    from .agent_loop import run_agent_loop
+    from .tools import ASK_TOOLS, build_tools_prompt
+
+    ask_system = (
+        ASK_SYSTEM
+        + "\n\nUse tools to inspect the repository before answering.\n\n"
+        + build_tools_prompt(ASK_TOOLS)
+    )
+    _prog.phase_detail("Ask mode — read/search tools only; final reply must be JSON with answer")
+
+    for i, task in enumerate(tasks, start=1):
+        log.info("Ask %d/%d [%s]: %s", i, len(tasks), task["id"], task["title"])
+        user_msg = f"Question: {task['title']}\n\n{task.get('description', '')}"
+        if config.PROJECT_PROFILE is not None:
+            profile_ctx = config.PROJECT_PROFILE.as_context_str()  # type: ignore[union-attr]
+            if profile_ctx:
+                user_msg += f"\n\n{profile_ctx}"
+        user_msg += (
+            "\n\nRanked Python paths are not inlined here. Call the repo_map tool if you "
+            'need an overview (optional args: {"keyword": "substring"} — matches in path or '
+            "source rank first, then by hit count and inbound import frequency)."
+        )
+        if config.PROJECT_CONTEXT:
+            user_msg = (
+                "PROJECT ARCHITECTURE AND CONSTRAINTS (read carefully):\n"
+                f"{config.PROJECT_CONTEXT}\n\n{'─'*60}\n\n{user_msg}"
+            )
+        messages = [
+            {"role": "system", "content": ask_system},
+            {"role": "user", "content": user_msg},
+        ]
+        branch = f"ask/{task['id']}"
+        result = run_agent_loop(
+            messages,
+            work_dir=config.WORK_DIR,
+            branch=branch,
+            task_id=task["id"],
+            tag="ask",
+            role="ask",
+        )
+        if not result or not isinstance(result, dict):
+            log.error("Ask mode: no parseable result for task %s", task["id"])
+            print("(no answer — model did not return valid JSON)")
+            continue
+        answer = result.get("answer")
+        if not isinstance(answer, str) or not answer.strip():
+            log.error('Ask mode: missing or empty "answer" for task %s', task["id"])
+            print('(no answer — JSON did not include a non-empty "answer" string)')
+            continue
+        if len(tasks) > 1 and i > 1:
+            print("\n---\n")
+        print(answer)
+        sources = result.get("sources")
+        if isinstance(sources, list) and sources:
+            paths = [
+                str((s or {}).get("path", "")).strip()
+                for s in sources
+                if isinstance(s, dict) and (s.get("path") or s.get("note"))
+            ]
+            if paths:
+                log.info("Ask sources (%d): %s", len(paths), ", ".join(paths[:30]))
 
 
 def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
@@ -473,6 +910,23 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
             pr_context = gh_fetch_pr_comments(pr_number) if use_gh and pr_number else None
             result = apply_fixes(task, current_files, cycles[-1]["reviews"], pr_context=pr_context)
 
+        if result.get("ask_completed"):
+            log.info(
+                "Task finished as planner Q&A — no edits or reviews; answer was printed to stdout."
+            )
+            return save_task_summary(
+                task,
+                [{
+                    "cycle": 1,
+                    "total_score": 0.0,
+                    "avg_score": 0.0,
+                    "reviews": [],
+                    "sha": None,
+                    "summary": result.get("summary", ""),
+                }],
+                "good_to_go",
+            )
+
         raw_new_files = filter_gitignored(result.get("new_files", []))
         raw_edits = result.get("edits", [])
 
@@ -490,6 +944,8 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
             if still_failed:
                 log.warning("Could not apply %d edit(s) after LLM retry", len(still_failed))
 
+        log_git_diff_stat(config.WORK_DIR)
+
         # Refresh current_files so apply_fixes in the next cycle sees up-to-date content
         def _refresh_edits(edits: list[dict]) -> list[dict]:
             return [
@@ -501,16 +957,22 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
         current_files = merge_files(current_files, raw_new_files + _refresh_edits(split_edits))
 
         # ── Syntax validation + cycle tools + fix loop ───────────────────────
-        # Track all .py paths written this cycle; grows if the fix loop adds more.
+        # All .py paths written this cycle (lint / tool-fix scope); grows if the fix loop adds more.
         validated_py: list[str] = (
             [f["path"] for f in raw_new_files if f["path"].endswith(".py")]
             + [e["path"] for e in split_edits if e["path"].endswith(".py")]
+        )
+        syntax_paths: list[str] = list(
+            dict.fromkeys(
+                [f["path"] for f in raw_new_files if f["path"].endswith(SOURCE_SYNTAX_SUFFIXES)]
+                + [e["path"] for e in split_edits if e["path"].endswith(SOURCE_SYNTAX_SUFFIXES)]
+            )
         )
         cycle_tool_results: list[dict] = []
 
         def _collect_failures() -> list[dict]:
             nonlocal cycle_tool_results
-            syntax = check_python_syntax(validated_py, config.WORK_DIR)
+            syntax = check_syntax(syntax_paths, config.WORK_DIR, config.PROJECT_PROFILE)
             if syntax:
                 log.info(
                     "Syntax check: %d error(s) — %s",
@@ -529,12 +991,32 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
         for attempt in range(1, config.MAX_TOOL_FIX_ATTEMPTS + 1):
             if not failures:
                 break
+            failures_for_fix = filter_failures_lint_to_touched(failures, validated_py)
+            if not failures_have_actionable_output(failures_for_fix):
+                if failures_have_actionable_output(failures) and all(
+                    f.get("exit_code", 0) != 0 and "lint" in (f.get("name") or "").lower()
+                    for f in failures
+                ):
+                    log.warning(
+                        "Lint reported problems only outside files edited this cycle — "
+                        "skipping automated tool-fix. Address those files locally, adjust "
+                        "[cycle].tools scope, or say explicitly to fix repo-wide lint."
+                    )
+                break
             log.info(
                 "Failures (%d) — fix attempt %d/%d: %s",
-                len(failures), attempt, config.MAX_TOOL_FIX_ATTEMPTS,
-                [f["name"] for f in failures],
+                len(failures_for_fix), attempt, config.MAX_TOOL_FIX_ATTEMPTS,
+                [f["name"] for f in failures_for_fix],
             )
-            fix = apply_tool_fixes(task, failures)
+            for f in failures_for_fix:
+                log.warning(
+                    "Failure output — %s (exit %s)\nstdout:\n%s\nstderr:\n%s",
+                    f.get("name", "?"),
+                    f.get("exit_code"),
+                    f.get("stdout") or "(empty)",
+                    f.get("stderr") or "(empty)",
+                )
+            fix = apply_tool_fixes(task, failures_for_fix, touched_py=validated_py)
             fix_new = filter_gitignored(fix.get("new_files", []))
             fix_edits = split_large_edits(fix.get("edits", []), config.WORK_DIR, config.MAX_EDIT_SEARCH_LINES)
             write_files(fix_new)
@@ -542,6 +1024,7 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
             if fix_failed:
                 corrected = retry_edits_with_llm(fix_failed, config.WORK_DIR)
                 apply_edits(corrected, config.WORK_DIR)
+            log_git_diff_stat(config.WORK_DIR)
             current_files = merge_files(current_files, fix_new + _refresh_edits(fix_edits))
             for fp in (
                 [f["path"] for f in fix_new if f["path"].endswith(".py")]
@@ -549,6 +1032,12 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
             ):
                 if fp not in validated_py:
                     validated_py.append(fp)
+            for fp in (
+                [f["path"] for f in fix_new if f["path"].endswith(SOURCE_SYNTAX_SUFFIXES)]
+                + [e["path"] for e in fix_edits if e["path"].endswith(SOURCE_SYNTAX_SUFFIXES)]
+            ):
+                if fp not in syntax_paths:
+                    syntax_paths.append(fp)
             failures = _collect_failures()
 
         if failures:
@@ -558,6 +1047,7 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
             )
         # ─────────────────────────────────────────────────────────────────────
 
+        sha = None
         if config.GIT_ENABLED:
             sha = commit_all(f"[{task['id']}] cycle {cycle}: {result.get('summary', 'update')}")
             if sha is None and cycle > 1:
@@ -577,8 +1067,14 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
         diff = get_diff(base_branch)
         log.info("Running code reviews...")
         reviews = run_all_reviews(
-            diff, task, cycle,
-            cfg={"branch": branch, "cycle_tool_results": cycle_tool_results},
+            diff,
+            task,
+            cycle,
+            cfg={
+                "branch": branch,
+                "cycle_tool_results": cycle_tool_results,
+                "cycle_touched_py": validated_py,
+            },
         )
 
         from .storage import save_cycle
@@ -797,144 +1293,62 @@ def resume_open_prs(base_branch: str) -> bool:
                 if gh_merge_pr(pr_number):
                     print(f"  Merged PR #{pr_number}.")
                 else:
-                    print(f"  Merge failed — left open.")
+                    print("  Merge failed — left open.")
 
     print(f"\n{'─' * width}")
     return False
 
 
-def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description="Lopr Orchestrator",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Task sources (in priority order):
-  --tasks FILE     load from a JSON file
-  (none)           fetch open issues from GitHub via gh CLI
-
-Git/gh aliases:
-  --git-cmd git.dnl_key   use a non-standard git binary
-  --gh-cmd  gh.dnl        use a non-standard gh binary
-
-Per-project config (.orchestrator.toml in work-dir or tasks-file dir):
-  [commands]
-  git = "git.dnl_key"
-  gh  = "gh.dnl"
-  [github]
-  owner         = "myorg"
-  repo          = "myrepo"
-  issue_labels  = ["ai-task"]
-  issue_state   = "open"
-
-Scoring: each reviewer gives 0-10 (0=no issues, 10=critical).
-PR approved when mean per-reviewer score <= --threshold (default 3.0).
-        """,
-    )
-    parser.add_argument("--work-dir", default=".", help="Working directory")
-    parser.add_argument("--tasks", type=Path, default=None, help="Path to tasks JSON file")
-    parser.add_argument("--base-branch", default="main", help="Git base branch (default: main)")
-    parser.add_argument(
-        "--pr-base", default=None,
-        help="Branch that PRs target (default: same as --base-branch)",
-    )
-    parser.add_argument("--model", default=DEFAULT_MODEL, help="Ollama model name")
-    parser.add_argument(
-        "--threshold",
-        type=float,
-        default=DEFAULT_THRESHOLD,
-        help=f"Mean per-reviewer score threshold for auto-approval (default {DEFAULT_THRESHOLD}; lower=stricter; max 10.0)",
-    )
-    parser.add_argument(
-        "--max-cycles",
-        type=int,
-        default=DEFAULT_MAX_CYCLES,
-        help=f"Max review+fix cycles per task (default {DEFAULT_MAX_CYCLES})",
-    )
-    parser.add_argument("--only", nargs="+", metavar="ID", help="Run only these task IDs")
-    parser.add_argument("--no-check", action="store_true", help="Skip Ollama connectivity check")
-    parser.add_argument("--no-tools", action="store_true", help="Skip cycle tool execution")
-    parser.add_argument("--no-resume", action="store_true", help="Skip checking for open PRs from previous runs")
-    parser.add_argument("--no-detect", action="store_true", help="Skip project stack auto-detection")
-    parser.add_argument("--no-plan", action="store_true", help="Skip planning pass before implementation")
-    parser.add_argument("--no-gh", action="store_true", help="Skip gh calls")
-    parser.add_argument("--no-git", action="store_true", help="Skip git operations")
-    parser.add_argument("--plan-model", default=None, help="Ollama model for planning (default: same as --model)")
-    parser.add_argument("--agent-tools", action="store_true", help="Enable ReAct tool-use loop for all phases")
-    parser.add_argument("--agent-max-rounds", type=int, default=None, help=f"Max tool-use rounds per phase (default {config.AGENT_MAX_ROUNDS})")
-    parser.add_argument("--allow-run-command", action="store_true", help="Allow LLM to run arbitrary shell commands via run_command tool")
-    parser.add_argument(
-        "--no-index",
-        action="store_true",
-        help="Skip building the semantic project index (use BM25 + full doc context)",
-    )
-    parser.add_argument(
-        "--embed-model", default=None, help=f"Ollama embedding model (default: {DEFAULT_MODEL})"
-    )
-    parser.add_argument("--git-cmd", default=None, help="git binary/alias (e.g. git.dnl_key)")
-    parser.add_argument("--gh-cmd", default=None, help="gh binary/alias (e.g. gh.dnl)")
-    parser.add_argument(
-        "--github-owner",
-        default=None,
-        help="GitHub repo owner (auto-detected from remote if omitted)",
-    )
-    parser.add_argument(
-        "--github-repo",
-        default=None,
-        help="GitHub repo name (auto-detected from remote if omitted)",
-    )
-    parser.add_argument(
-        "--issue-labels", nargs="+", metavar="LABEL", default=None,
-        help="Filter GitHub issues by label(s)",
-    )
-    parser.add_argument(
-        "--issue-state",
-        default=None,
-        choices=["open", "closed", "all"],
-        help="GitHub issue state to fetch (default: open)",
-    )
-    parser.add_argument("--task", help="Task to work on next", nargs='+')
-    return parser
-
-
-def main() -> None:
+def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
     handler = StatusAwareHandler()
     handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
     logging.basicConfig(level=logging.INFO, handlers=[handler])
     signal.signal(signal.SIGINT, _sigint_handler)
 
-    parser = build_arg_parser()
-    args = parser.parse_args()
-
-    config.WORK_DIR = Path(args.work_dir).resolve()
+    config.WORK_DIR = cli_cfg.work_dir
     config.REVIEWS_DIR = config.WORK_DIR / "reviews"
 
     cfg_search = [config.WORK_DIR]
-    if args.tasks:
-        cfg_search.insert(0, Path(args.tasks).parent.resolve())
+    if cli_cfg.tasks:
+        cfg_search.insert(0, Path(cli_cfg.tasks).parent.resolve())
     cfg = load_config_file(cfg_search)
 
     cmds = cfg.get("commands", {})
     tool_cfg = cfg.get("tools", {})
     gh_cfg = cfg.get("github", {})
 
-    config.GIT_CMD = args.git_cmd or cmds.get("git", tool_cfg.get("git_cmd", "git"))
-    config.GH_CMD = args.gh_cmd or cmds.get("gh", tool_cfg.get("gh_cmd", "gh"))
-    config.GITHUB_OWNER = args.github_owner or gh_cfg.get("owner", "")
-    config.GITHUB_REPO = args.github_repo or gh_cfg.get("repo", "")
-    config.GITHUB_ISSUE_LABELS = args.issue_labels or gh_cfg.get("issue_labels", [])
-    config.GITHUB_ISSUE_STATE = args.issue_state or gh_cfg.get("issue_state", "open")
-    config.MODEL = args.model
-    config.MAX_CYCLES = args.max_cycles
-    config.THRESHOLD = args.threshold
-    pr_base = args.pr_base or gh_cfg.get("pr_base") or None
-    if not args.no_tools:
+    config.GIT_CMD = cli_cfg.git_cmd or cmds.get("git", tool_cfg.get("git_cmd", "git"))
+    config.GH_CMD = cli_cfg.gh_cmd or cmds.get("gh", tool_cfg.get("gh_cmd", "gh"))
+    config.GITHUB_OWNER = cli_cfg.github_owner or gh_cfg.get("owner", "")
+    config.GITHUB_REPO = cli_cfg.github_repo or gh_cfg.get("repo", "")
+    config.GITHUB_ISSUE_LABELS = (
+        list(cli_cfg.issue_labels)
+        if cli_cfg.issue_labels is not None
+        else gh_cfg.get("issue_labels", [])
+    )
+    config.GITHUB_ISSUE_STATE = cli_cfg.issue_state or gh_cfg.get("issue_state", "open")
+    config.MODEL = cli_cfg.model
+    cli_model_provider: str | None = None
+    from .llm_roles import apply_llm_config_section, parse_prefixed_model
+
+    # ``google:gemini-…`` on --model sets default backend unless --llm-provider is also passed
+    if not (getattr(cli_cfg, "llm_provider", None) and str(cli_cfg.llm_provider).strip()):
+        _prov_main, _name_main = parse_prefixed_model(config.MODEL)
+        if _prov_main:
+            config.MODEL = _name_main
+            cli_model_provider = _prov_main
+
+    config.MAX_CYCLES = cli_cfg.max_cycles
+    config.THRESHOLD = cli_cfg.threshold
+    pr_base = cli_cfg.pr_base or gh_cfg.get("pr_base") or None
+    if not cli_cfg.no_tools:
         config.CYCLE_TOOLS = cfg.get("cycle", {}).get("tools", [])
 
     # Auto-detect project stack (unless disabled)
-    if not args.no_detect:
+    if not cli_cfg.no_detect:
         try:
             config.PROJECT_PROFILE = detect_project(config.WORK_DIR)
-            if not args.no_tools:
+            if not cli_cfg.no_tools:
                 detected_tools = config.PROJECT_PROFILE.as_cycle_tools()  # type: ignore[union-attr]
                 if detected_tools:
                     explicit_names = {t["name"] for t in config.CYCLE_TOOLS}
@@ -945,26 +1359,59 @@ def main() -> None:
         except Exception:
             log.warning("Project auto-detection failed", exc_info=True)
 
-    config.PLAN_ENABLED = not args.no_plan
-    config.GIT_ENABLED = not args.no_git
-    config.GH_ENABLED = not args.no_gh
-    config.PLAN_MODEL = args.plan_model or cfg.get("models", {}).get("plan", "")
+    config.PLAN_ENABLED = not cli_cfg.no_plan
+    config.GIT_ENABLED = not cli_cfg.no_git
+    config.GH_ENABLED = not cli_cfg.no_gh
+    _plan_src = cli_cfg.plan_model or cfg.get("models", {}).get("plan", "") or ""
+    config.PLAN_MODEL = str(_plan_src).strip() if _plan_src else ""
+    config.PLAN_LLM_PROVIDER = ""
+    _prov_plan, _name_plan = parse_prefixed_model(config.PLAN_MODEL)
+    if _prov_plan:
+        config.PLAN_MODEL = _name_plan
+        config.PLAN_LLM_PROVIDER = _prov_plan
+
+    config.EMBED_MODEL = cfg.get("models", {}).get("embed", config.EMBED_MODEL)
+
+    apply_llm_config_section(
+        cfg.get("llm") or {},
+        env_provider=os.environ.get("LLM_PROVIDER", "").strip(),
+    )
+    from .providers import resolve_provider_name
+
+    if getattr(cli_cfg, "llm_provider", None) and str(cli_cfg.llm_provider).strip():
+        config.LLM_PROVIDER = resolve_provider_name(str(cli_cfg.llm_provider).strip())
+    elif cli_model_provider:
+        config.LLM_PROVIDER = resolve_provider_name(cli_model_provider)
     agent_cfg = cfg.get("agent", {})
-    config.AGENT_TOOLS_ENABLED = args.agent_tools or agent_cfg.get("tools_enabled", False)
-    if args.agent_max_rounds is not None:
-        config.AGENT_MAX_ROUNDS = args.agent_max_rounds
+    config.AGENT_TOOLS_ENABLED = cli_cfg.agent_tools
+    if "tools_enabled" in agent_cfg:
+        config.AGENT_TOOLS_ENABLED = config.AGENT_TOOLS_ENABLED and bool(
+            agent_cfg["tools_enabled"]
+        )
+    if cli_cfg.agent_max_rounds is not None:
+        config.AGENT_MAX_ROUNDS = cli_cfg.agent_max_rounds
     elif "max_rounds" in agent_cfg:
         config.AGENT_MAX_ROUNDS = int(agent_cfg["max_rounds"])
-    config.AGENT_ALLOW_RUN_COMMAND = args.allow_run_command or agent_cfg.get("allow_run_command", False)
+    config.AGENT_ALLOW_RUN_COMMAND = (
+        cli_cfg.allow_run_command or agent_cfg.get("allow_run_command", False)
+    )
 
-    using_github = args.tasks is None and not args.no_gh 
+    using_github = cli_cfg.tasks is None and not cli_cfg.no_gh
 
     log.info(
-        "Config — model: %s | work-dir: %s | git: %s | gh: %s | threshold: %.1f/10.0 | max-cycles: %d"
-        " | base-branch: %s | pr-base: %s",
-        config.MODEL, config.WORK_DIR, config.GIT_CMD, config.GH_CMD,
-        config.THRESHOLD, config.MAX_CYCLES,
-        args.base_branch, pr_base or args.base_branch,
+        (
+            "Config — llm: %s | model: %s | work-dir: %s | git: %s | gh: %s | "
+            "threshold: %.1f/10.0 | max-cycles: %d | base-branch: %s | pr-base: %s"
+        ),
+        config.LLM_PROVIDER,
+        config.MODEL,
+        config.WORK_DIR,
+        config.GIT_CMD,
+        config.GH_CMD,
+        config.THRESHOLD,
+        config.MAX_CYCLES,
+        cli_cfg.base_branch,
+        pr_base or cli_cfg.base_branch,
     )
 
     if not config.GITHUB_OWNER or not config.GITHUB_REPO:
@@ -974,13 +1421,13 @@ def main() -> None:
             if using_github:
                 log.error(
                     "Could not detect GitHub owner/repo. "
-                    "Set in .orchestrator.toml or via --github-owner/--github-repo."
+                    "Set in .vipr.toml or via --github-owner/--github-repo."
                 )
                 sys.exit(1)
         else:
             log.info("Auto-detected GitHub repo: %s/%s", config.GITHUB_OWNER, config.GITHUB_REPO)
 
-    log.info("Starting Lopr Orchestrator...")
+    log.info("Starting VIPR Orchestrator...")
     log.info("Owner: %s, Repo: %s", config.GITHUB_OWNER, config.GITHUB_REPO)
 
     need_gh = using_github or github_configured()
@@ -989,24 +1436,32 @@ def main() -> None:
     except RuntimeError:
         sys.exit(1)
 
-    if not args.no_check and not check_ollama():
-        log.error("Start Ollama first:  ollama serve")
+    if not cli_cfg.no_check and not check_llm():
+        log.error(
+            "LLM preflight failed for provider %r — fix credentials or reachability (see logs)",
+            config.LLM_PROVIDER,
+        )
         sys.exit(1)
 
     ensure_git_repo()
 
+    try:
+        sync_vipr_file_index(config.WORK_DIR)
+    except Exception:
+        log.warning("Could not refresh .vipr/files.db index", exc_info=True)
+
     tasks_path: Path | None = None
 
 
-    if args.task:
+    if cli_cfg.inline_tasks:
         tasks = [{
             "id": f"local__{i}",
             "title": t,
             "description": t
-        } for i, t in enumerate(args.task)]
+        } for i, t in enumerate(cli_cfg.inline_tasks)]
 
-    elif args.tasks:
-        tasks_path = Path(args.tasks)
+    elif cli_cfg.tasks:
+        tasks_path = Path(cli_cfg.tasks)
         if not tasks_path.exists():
             log.error("Tasks file not found: %s", tasks_path)
             sys.exit(1)
@@ -1034,15 +1489,26 @@ def main() -> None:
         tasks_path or config.WORK_DIR / "_none_", config.WORK_DIR
     )
 
-    if args.only:
-        tasks = [t for t in tasks if t["id"] in args.only]
-        log.info("Running %d filtered task(s): %s", len(tasks), args.only)
+    if cli_cfg.only:
+        tasks = [t for t in tasks if t["id"] in cli_cfg.only]
+        log.info("Running %d filtered task(s): %s", len(tasks), cli_cfg.only)
     else:
         log.info("Running %d task(s)", len(tasks))
 
+    if cli_cfg.ask:
+        if not config.AGENT_TOOLS_ENABLED:
+            log.error(
+                "Ask mode requires agent tools (ReAct loop). Use `vipr ask …` "
+                "or ensure agent tools are not disabled (--no-agent-tools / "
+                "[agent] tools_enabled)."
+            )
+            sys.exit(1)
+        run_ask_qa(tasks)
+        return
+
     # Check for open PRs from previous runs and let the user decide what to do
-    if not args.no_resume:
-        if resume_open_prs(args.base_branch):
+    if not cli_cfg.no_resume:
+        if resume_open_prs(cli_cfg.base_branch):
             log.info("Exiting at user request.")
             sys.exit(0)
 
@@ -1050,7 +1516,7 @@ def main() -> None:
     for i, task in enumerate(tasks, 1):
         log.info("\nTask %d/%d", i, len(tasks))
         try:
-            summary = run_task(task, args.base_branch, pr_base)
+            summary = run_task(task, cli_cfg.base_branch, pr_base)
             results.append(summary)
         except KeyboardInterrupt:
             log.warning("Interrupted — stopping after task %s", task["id"])
@@ -1096,6 +1562,13 @@ def main() -> None:
         "tasks": results,
     }
     (config.REVIEWS_DIR / "run_summary.json").write_text(json.dumps(run_out, indent=2))
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Entry point for `python -m orchestrator` (delegates CLI parsing to `vipr.cli`)."""
+    from vipr.cli import parse_orchestrator_args
+
+    run_orchestrator(parse_orchestrator_args(argv))
 
 
 if __name__ == "__main__":

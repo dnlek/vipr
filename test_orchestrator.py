@@ -1,6 +1,4 @@
 import json
-import unittest
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import orchestrator
@@ -30,12 +28,12 @@ class TestPrerequisites:
             "title": "Test",
             "prerequisite_prs": [123, 456]
         }
-        
+
         # Mock subprocess to simulate unmerged PRs
         mock_result = MagicMock()
         mock_result.returncode = 0
         mock_result.stdout = json.dumps({"state": "OPEN"})
-        
+
         with patch("orchestrator.load_prerequisites_config", return_value=config):
             with patch("subprocess.run", return_value=mock_result):
                 result = orchestrator.check_prerequisites(task)
@@ -49,12 +47,12 @@ class TestPrerequisites:
             "title": "Fix issue related to PR#123 and #456",
             "description": ""
         }
-        
+
         # Mock subprocess to simulate unmerged PRs
         mock_result = MagicMock()
         mock_result.returncode = 0
         mock_result.stdout = json.dumps({"state": "OPEN"})
-        
+
         with patch("orchestrator.load_prerequisites_config", return_value=config):
             with patch("subprocess.run", return_value=mock_result):
                 result = orchestrator.check_prerequisites(task)
@@ -69,7 +67,7 @@ class TestPrerequisites:
             "title": "Test",
             "prerequisite_prs": [123, 456]
         }
-        
+
         # Mock subprocess to simulate one merged, one open PR
         def mock_run(*args, **kwargs):
             mock_result = MagicMock()
@@ -79,7 +77,7 @@ class TestPrerequisites:
             else:
                 mock_result.stdout = json.dumps({"state": "OPEN"})
             return mock_result
-        
+
         with patch("orchestrator.load_prerequisites_config", return_value=config):
             with patch("subprocess.run", side_effect=mock_run):
                 result = orchestrator.check_prerequisites(task)

@@ -1,40 +1,48 @@
+"""Repo map: tracked Python files sorted by inbound import references (and optional keyword)."""
+
+from __future__ import annotations
+
 import ast
 import logging
 import subprocess
 from pathlib import Path
 
+from . import config
+
 log = logging.getLogger(__name__)
 
 _SKIP_DIRS = {"__pycache__", ".venv", "venv", "node_modules", ".git", ".tox", "dist", "build"}
 _MAP_CHAR_LIMIT = 3000
+# When keyword is set, only read file bodies for content counts on this many paths
+# (highest inbound-import rank first) to bound I/O on huge repos.
+_MAX_KEYWORD_CONTENT_FILES = 500
 
 
-def build_repo_map(work_dir: Path) -> str:
-    py_files = sorted(_list_python_files(work_dir))
-    if not py_files:
-        return ""
+def _count_ci(haystack: str, needle: str) -> int:
+    if not needle:
+        return 0
+    return haystack.lower().count(needle.lower())
 
-    parts: list[str] = []
-    total_chars = 0
-    omitted = 0
 
-    for rel_path in py_files:
-        symbols = _parse_file_symbols(work_dir / rel_path)
-        if not symbols:
-            continue
-        block = rel_path + "\n" + "".join(f"  {s}\n" for s in symbols)
-        if total_chars > 0 and total_chars + len(block) > _MAP_CHAR_LIMIT:
-            omitted += 1
-            continue
-        parts.append(block)
-        total_chars += len(block)
+def _keyword_path_hits(rel_path: str, keyword: str) -> int:
+    return _count_ci(rel_path.replace("\\", "/"), keyword)
 
-    if not parts:
-        return ""
-    result = "\n".join(parts)
-    if omitted:
-        result += f"\n... ({omitted} more file(s) omitted)"
-    return f"## Repo Map\n{result}"
+
+def _keyword_content_hits(work_dir: Path, rel_path: str, keyword: str, max_bytes: int = 262_144) -> int:
+    p = work_dir / rel_path
+    if not p.is_file():
+        return 0
+    try:
+        raw = p.read_bytes()
+    except OSError:
+        return 0
+    if len(raw) > max_bytes:
+        raw = raw[:max_bytes]
+    try:
+        text = raw.decode("utf-8", errors="replace")
+    except Exception:
+        return 0
+    return _count_ci(text, keyword)
 
 
 def _list_python_files(work_dir: Path) -> list[str]:
@@ -61,47 +69,223 @@ def _not_noise(rel_path: str) -> bool:
     return not any(part in _SKIP_DIRS for part in Path(rel_path).parts)
 
 
-def _parse_file_symbols(path: Path) -> list[str]:
+def _build_module_index(py_files: list[str]) -> dict[str, str]:
+    """Map importable dotted module names to relative paths (last registration wins on collision)."""
+    module_to_path: dict[str, str] = {}
+    for rel in py_files:
+        if rel.endswith("__init__.py"):
+            parts = Path(rel).parent.parts
+            if parts:
+                module_to_path[".".join(parts)] = rel
+        else:
+            mod = ".".join(Path(rel).with_suffix("").parts)
+            module_to_path[mod] = rel
+    return module_to_path
+
+
+def _current_import_package(rel_path: str) -> str:
+    """Package prefix used to resolve relative imports (PEP 328)."""
+    parts = tuple(Path(rel_path).with_suffix("").parts)
+    if rel_path.endswith("__init__.py"):
+        return ".".join(parts)
+    if len(parts) <= 1:
+        return ""
+    return ".".join(parts[:-1])
+
+
+def _import_from_base(rel_path: str, node: ast.ImportFrom) -> str | None:
+    level = node.level
+    module = node.module
+    if level == 0:
+        return module
+    pkg = _current_import_package(rel_path)
+    if not pkg:
+        return None
+    segs = pkg.split(".")
+    up = level - 1
+    if len(segs) < up:
+        return None
+    base = ".".join(segs[:-up]) if up > 0 else pkg
+    if module:
+        return f"{base}.{module}" if base else module
+    return base or None
+
+
+def _resolve_module(name: str, module_to_path: dict[str, str], py_set: set[str]) -> str | None:
+    parts = name.split(".")
+    for i in range(len(parts), 0, -1):
+        cand = ".".join(parts[:i])
+        path = module_to_path.get(cand)
+        if path and path in py_set:
+            return path
+    return None
+
+
+def _import_targets(
+    rel_path: str,
+    work_dir: Path,
+    module_to_path: dict[str, str],
+    py_set: set[str],
+) -> set[str]:
+    path = work_dir / rel_path
     try:
-        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"), filename=str(path))
+        tree = ast.parse(
+            path.read_text(encoding="utf-8", errors="replace"),
+            filename=rel_path,
+        )
     except (SyntaxError, OSError):
-        return ["# parse error"]
+        return set()
 
-    symbols: list[str] = []
-    for node in ast.iter_child_nodes(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            doc = _first_docstring(node)
-            entry = f"def {_format_sig(node)}"
-            symbols.append(entry + f': """{doc}"""' if doc else entry)
-        elif isinstance(node, ast.ClassDef):
-            doc = _first_docstring(node)
-            symbols.append(f"class {node.name}:" + (f' """{doc}"""' if doc else ""))
-            for child in ast.iter_child_nodes(node):
-                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    cdoc = _first_docstring(child)
-                    entry = f"  def {_format_sig(child)}"
-                    symbols.append(entry + f': """{cdoc}"""' if cdoc else entry)
-    return symbols
-
-
-def _format_sig(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
-    try:
-        args = ast.unparse(node.args)
-    except Exception:
-        args = "..."
-    ret = f" -> {ast.unparse(node.returns)}" if node.returns else ""
-    return f"{node.name}({args}){ret}"
+    targets: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                t = _resolve_module(alias.name, module_to_path, py_set)
+                if t:
+                    targets.add(t)
+        elif isinstance(node, ast.ImportFrom):
+            base_mod = _import_from_base(rel_path, node)
+            if base_mod:
+                t = _resolve_module(base_mod, module_to_path, py_set)
+                if t:
+                    targets.add(t)
+                for alias in node.names:
+                    if alias.name == "*":
+                        continue
+                    full = f"{base_mod}.{alias.name}"
+                    t2 = _resolve_module(full, module_to_path, py_set)
+                    if t2:
+                        targets.add(t2)
+    return targets
 
 
-def _first_docstring(node: ast.AST) -> str:
-    try:
-        first = node.body[0]  # type: ignore[attr-defined]
-        if (
-            isinstance(first, ast.Expr)
-            and isinstance(first.value, ast.Constant)
-            and isinstance(first.value.value, str)
-        ):
-            return first.value.value.splitlines()[0].strip()
-    except (AttributeError, IndexError):
-        pass
-    return ""
+def compute_import_ref_counts(work_dir: Path) -> tuple[list[str], dict[str, int]]:
+    """Return all tracked ``.py`` paths and inbound reference counts (how many files import each)."""
+    py_files = sorted(_list_python_files(work_dir))
+    if not py_files:
+        return [], {}
+    py_set = set(py_files)
+    module_to_path = _build_module_index(py_files)
+    ref_counts: dict[str, int] = dict.fromkeys(py_files, 0)
+
+    for rel_path in py_files:
+        for target in _import_targets(rel_path, work_dir, module_to_path, py_set):
+            ref_counts[target] = ref_counts.get(target, 0) + 1
+
+    return py_files, ref_counts
+
+
+def rank_python_paths(
+    work_dir: Path,
+    py_files: list[str],
+    ref_counts: dict[str, int],
+    keyword: str | None,
+) -> list[tuple[str, int, int]]:
+    """
+    Sort paths: default by inbound refs (desc), then path.
+
+    If ``keyword`` is non-empty: paths with the substring in path or file content rank first;
+    within that group by keyword hit count (desc), then inbound refs (desc), then path.
+    """
+    kw = (keyword or "").strip()
+    if not kw:
+        ordered = sorted(py_files, key=lambda p: (-ref_counts.get(p, 0), p))
+        return [(p, ref_counts.get(p, 0), 0) for p in ordered]
+
+    path_kw = {p: _keyword_path_hits(p, kw) for p in py_files}
+    by_ref = sorted(py_files, key=lambda p: (-ref_counts.get(p, 0), p))
+    if len(py_files) > _MAX_KEYWORD_CONTENT_FILES:
+        scan_set = set(by_ref[:_MAX_KEYWORD_CONTENT_FILES])
+        log.info(
+            "repo_map keyword: content scan limited to %d/%d files (by import rank)",
+            _MAX_KEYWORD_CONTENT_FILES,
+            len(py_files),
+        )
+    else:
+        scan_set = set(py_files)
+
+    content_kw: dict[str, int] = {}
+    for p in py_files:
+        if p in scan_set:
+            content_kw[p] = _keyword_content_hits(work_dir, p, kw)
+        else:
+            content_kw[p] = 0
+
+    total_kw = {p: path_kw[p] + content_kw[p] for p in py_files}
+
+    def sort_key(p: str) -> tuple:
+        t = total_kw[p]
+        matched = 1 if t > 0 else 0
+        return (-matched, -t, -ref_counts.get(p, 0), p)
+
+    ordered = sorted(py_files, key=sort_key)
+    return [(p, ref_counts.get(p, 0), total_kw[p]) for p in ordered]
+
+
+def format_repo_map(
+    work_dir: Path,
+    *,
+    keyword: str | None = None,
+    show_scores: bool = False,
+) -> str:
+    """
+    Build the repo map string (header + ranked paths, char- and count-capped).
+
+    ``show_scores``: when True, append `` refs=N kw=M`` per line (tool output).
+    """
+    py_files, ref_counts = compute_import_ref_counts(work_dir)
+    if not py_files:
+        return ""
+
+    ranked = rank_python_paths(work_dir, py_files, ref_counts, keyword)
+    omitted_rank = 0
+    max_paths = int(getattr(config, "MAX_REPO_MAP_FILES", 80) or 80)
+    if len(ranked) > max_paths:
+        omitted_rank = len(ranked) - max_paths
+        ranked = ranked[:max_paths]
+
+    lines: list[str] = []
+    total_chars = 0
+    omitted_char = 0
+    for rel_path, refs, kw_hits in ranked:
+        if show_scores:
+            row = f"{rel_path}  refs={refs} kw={kw_hits}"
+        else:
+            row = rel_path
+        sep = 1 if lines else 0
+        if total_chars + sep + len(row) > _MAP_CHAR_LIMIT:
+            omitted_char += 1
+            continue
+        lines.append(row)
+        total_chars += sep + len(row)
+
+    if not lines:
+        return ""
+    body = "\n".join(lines)
+    tail: list[str] = []
+    if omitted_char:
+        tail.append(f"{omitted_char} more path(s) omitted (char budget)")
+    if omitted_rank:
+        tail.append(f"{omitted_rank} lower-ranked path(s) not listed (MAX_REPO_MAP_FILES)")
+    if tail:
+        body += "\n... (" + "; ".join(tail) + ")"
+
+    if (keyword or "").strip():
+        hdr = (
+            "## Repo Map\n"
+            "(Python files: keyword matches in path or content first, then by keyword frequency "
+            "and inbound import refs — use get_lines, get_function, search_file, or get_code for "
+            "contents)\n"
+        )
+    else:
+        hdr = (
+            "## Repo Map\n"
+            "(Python files, most referenced by other project files first — "
+            "use get_lines, get_function, search_file, or get_code for contents)\n"
+        )
+    return hdr + body
+
+
+def build_repo_map(work_dir: Path) -> str:
+    """Plain ranked path list (no per-line scores) for prompts when agent tools are off."""
+    return format_repo_map(work_dir, keyword=None, show_scores=False)

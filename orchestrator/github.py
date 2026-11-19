@@ -3,7 +3,6 @@ import logging
 import re
 import subprocess
 from pathlib import Path
-from typing import Optional
 
 from . import config
 from .executor import _run
@@ -11,7 +10,7 @@ from .executor import _run
 log = logging.getLogger(__name__)
 
 
-def gh_run(cmd: list[str], check: bool = True, cwd: Optional[str] = None) -> subprocess.CompletedProcess:
+def gh_run(cmd: list[str], check: bool = True, cwd: str | None = None) -> subprocess.CompletedProcess:
     return _run(config.GH_CMD, cmd, cwd=Path(cwd) if cwd else None, check=check)
 
 
@@ -100,7 +99,7 @@ def gh_create_or_get_pr(branch: str, base_branch: str, task: dict) -> tuple[int,
     body = (
         f"{task.get('description', task['title'])}"
         f"{close_ref}\n\n"
-        f"---\n*Automated by lopr orchestrator — model: {config.MODEL}*"
+        f"---\n*Automated by VIPR orchestrator — model: {config.MODEL}*"
     )
 
     result = gh_run(
@@ -186,7 +185,7 @@ def gh_fetch_pr_comments(pr_number: int) -> str:
 _LOPR_BOT_MARKERS = [
     "**Score:**",
     "**Verdict:**",
-    "Automated by lopr orchestrator",
+    "Automated by VIPR orchestrator",
     "### Cycle ",
     "## ✅ PR Approved",
     "## ⚠️ Max cycles reached",
@@ -248,7 +247,7 @@ def gh_merge_pr(pr_number: int) -> bool:
 
 
 def format_review_comment(
-    review: dict, cycle: int, tool_results: Optional[list[dict]] = None
+    review: dict, cycle: int, tool_results: list[dict] | None = None
 ) -> str:
     verdict_icon = {
         "approve": "✅",

@@ -70,7 +70,7 @@ class TestStackProfileSummary(unittest.TestCase):
 class TestProjectProfile(unittest.TestCase):
     def _make(self, *roots: str) -> ProjectProfile:
         stacks = [StackProfile(f"S{r}", "python", r, "uv") for r in roots]
-        return ProjectProfile(work_dir=Path("."), stacks=stacks)
+        return ProjectProfile(work_dir=Path(), stacks=stacks)
 
     def test_is_monorepo_multiple_roots(self):
         assert self._make("backend", "frontend").is_monorepo
@@ -82,7 +82,7 @@ class TestProjectProfile(unittest.TestCase):
         assert not self._make(".").is_monorepo
 
     def test_as_context_str_empty(self):
-        p = ProjectProfile(work_dir=Path("."))
+        p = ProjectProfile(work_dir=Path())
         assert p.as_context_str() == ""
 
     def test_as_context_str_has_header(self):

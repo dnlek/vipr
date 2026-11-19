@@ -1,10 +1,19 @@
 import json
 import logging
+import re
 from datetime import UTC, datetime
 
 from . import config
 
 log = logging.getLogger(__name__)
+
+
+def safe_review_stem(perspective: str) -> str:
+    """Filesystem-safe fragment for review_<stem>.json (no path separators)."""
+    s = (perspective or "unknown").strip()
+    s = re.sub(r"[^A-Za-z0-9._-]+", "_", s)
+    s = re.sub(r"_+", "_", s).strip("._")
+    return s[:200] if s else "unknown"
 
 
 def save_cycle(
@@ -33,7 +42,9 @@ def save_cycle(
 
     if save_review_files:
         for r in reviews:
-            fname = out / f"review_{r.get('perspective', 'unknown')}.json"
+            stem = safe_review_stem(str(r.get("perspective", "unknown")))
+            fname = out / f"review_{stem}.json"
+            fname.parent.mkdir(parents=True, exist_ok=True)
             with fname.open("w") as f:
                 json.dump(r, f, indent=2)
 

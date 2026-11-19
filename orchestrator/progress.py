@@ -63,7 +63,7 @@ def format_tool_label(tool_name: str, args: dict) -> str:
     if tool_name == "search_repo":
         return f"Searching  {a.get('query', '')!r}"
     if tool_name == "run_command":
-        cmd = str(a.get("command", "?"))
+        cmd = str(a.get("cmd", a.get("command", "?")))
         return f"Running  {cmd if len(cmd) <= 60 else cmd[:57] + '...'}"
     if tool_name == "run_tests":
         return "Running tests"
@@ -81,6 +81,21 @@ def tool_event(label: str) -> None:
         if status and status._use_tty:
             status._erase_nolock()
         sys.stderr.write(f"  ↳ {label}\n")
+        sys.stderr.flush()
+        if status and status._use_tty and not status._done:
+            status._draw_nolock()
+
+
+def phase_detail(label: str) -> None:
+    """Print a non-tool progress line (e.g. context summary) like tool_event but with a · prefix."""
+    line = label.replace("\n", " ").strip()
+    if len(line) > 200:
+        line = line[:197] + "…"
+    with _term_lock:
+        status = _active
+        if status and status._use_tty:
+            status._erase_nolock()
+        sys.stderr.write(f"  · {line}\n")
         sys.stderr.flush()
         if status and status._use_tty and not status._done:
             status._draw_nolock()
