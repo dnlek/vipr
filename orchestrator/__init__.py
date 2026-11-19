@@ -1,5 +1,5 @@
 """
-Lopr orchestrator package.
+VIPR orchestrator package.
 
 Public API re-exported from submodules for backward compatibility.
 """
@@ -8,28 +8,20 @@ import json as _json
 import re as _re
 import subprocess as _subprocess
 
+from .__main__ import main
+from .agent_loop import run_agent_loop
+from .autodetect import ProjectProfile, StackProfile, detect_project
 from .config import (
     DEFAULT_MAX_CYCLES,
     DEFAULT_MODEL,
     DEFAULT_THRESHOLD,
     PERSPECTIVES,
     REVIEW_SYSTEM,
+    WORK_DIR,
     load_config_file,
 )
-from .autodetect import detect_project, ProjectProfile, StackProfile
 from .editor import apply_edits, retry_edits_with_llm, split_large_edits
 from .executor import _run, run_tools
-from .repo_map import build_repo_map
-from .planner import plan_task, PLAN_SYSTEM
-from .tools import (
-    TOOL_REGISTRY,
-    PLAN_TOOLS,
-    IMPLEMENT_TOOLS,
-    REVIEW_TOOLS,
-    execute_tool,
-    build_tools_prompt,
-)
-from .agent_loop import run_agent_loop
 from .github import (
     format_cycle_summary_comment,
     format_review_comment,
@@ -39,19 +31,30 @@ from .github import (
 from .llm import (
     _log_thinking,
     _parse_plain_review,
+    check_llm,
     classify_diff,
     doc_retrieve,
     extract_json,
     ollama_chat,
 )
+from .planner import INTENT_ANSWER_QUESTION, PLAN_SYSTEM, is_answer_question_intent, plan_task
+from .repo_map import build_repo_map
 from .reviewer import run_all_reviews, run_review
 from .screenshots import run_playwright_screenshots
 from .storage import save_cycle
-from .__main__ import main
+from .tools import (
+    IMPLEMENT_TOOLS,
+    PLAN_TOOLS,
+    REVIEW_TOOLS,
+    TOOL_REGISTRY,
+    build_tools_prompt,
+    execute_tool,
+)
+
 
 def load_prerequisites_config() -> dict:
     """Load the project config for prerequisite PR checking."""
-    return load_config_file([config.WORK_DIR])
+    return load_config_file([WORK_DIR])
 
 
 def check_prerequisites(task: dict) -> list[int]:
@@ -93,7 +96,7 @@ def format_prerequisite_comment(unmerged_prs: list[int], cycle: int) -> str:
     )
 
 
-__all__ = [
+__all__ = [  # noqa: RUF022  — grouped by area, not strict alphabetical order
     # config
     "DEFAULT_MAX_CYCLES",
     "DEFAULT_MODEL",
@@ -115,8 +118,10 @@ __all__ = [
     # repo_map
     "build_repo_map",
     # planner
-    "plan_task",
+    "INTENT_ANSWER_QUESTION",
     "PLAN_SYSTEM",
+    "is_answer_question_intent",
+    "plan_task",
     # tools
     "TOOL_REGISTRY",
     "PLAN_TOOLS",
@@ -134,6 +139,7 @@ __all__ = [
     # llm
     "_log_thinking",
     "_parse_plain_review",
+    "check_llm",
     "classify_diff",
     "doc_retrieve",
     "extract_json",

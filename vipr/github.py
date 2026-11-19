@@ -57,10 +57,10 @@ def finalize_session(
         return ""
     timestamp = session_branch.split("-")[-1]
     title = f"{title_prefix} {timestamp}"
-    
+
     task_links = "\n".join([f"- Task {t.id}: {t.link}" for t in tasks])
     body = f"Session PR containing {len(tasks)} tasks:\n\n{task_links}"
-    
+
     pr_url = github.create_pr(session_branch, base_branch, title, body)
     logger.info(f"Session PR created: {pr_url}")
     return pr_url

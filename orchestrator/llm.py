@@ -1,14 +1,17 @@
-import json
+"""LLM facade: project docs, chat dispatch across providers, JSON helpers."""
+
+from __future__ import annotations
+
 import logging
-import re
 import threading
 from pathlib import Path
 from typing import Any
 
-import requests
-
 from . import config
 from . import progress as _progress
+from .llm_parsing import _log_thinking, extract_json, preview_unparsed_response
+from .llm_roles import resolve_effective_llm
+from .providers import resolve_provider_module
 
 log = logging.getLogger(__name__)
 
@@ -38,12 +41,27 @@ def ollama_chat(
     max_tokens: int = 2048,
     model: str | None = None,
     tag: str = "",
+    think: bool | None = False,
+    role: str | None = None,
 ) -> str:
-    effective_model = model or config.MODEL
+    """
+    Run a chat completion on the configured LLM provider (not only Ollama).
+
+    Name is historical; see ``config.LLM_PROVIDER``, ``[llm]`` in ``.vipr.toml``, and
+    ``role`` for per-phase overrides (planner, implement, review, …).
+    """
+    provider_id, effective_model = resolve_effective_llm(role, model)
+    mod = resolve_provider_module(provider_id)
     total_chars = sum(len(m.get("content", "")) for m in messages)
     log.debug(
-        "ollama_chat → %d message(s) | ~%d tok | temp=%.2f | max_tokens=%d | model=%s",
-        len(messages), total_chars // 4, temperature, max_tokens, effective_model,
+        "llm_chat(%s/%s) → %d message(s) | ~%d tok | temp=%.2f | max_tokens=%d | model=%s",
+        provider_id,
+        getattr(mod, "__name__", "provider"),
+        len(messages),
+        total_chars // 4,
+        temperature,
+        max_tokens,
+        effective_model,
     )
 
     result_holder: list[Any] = [None]
@@ -51,34 +69,18 @@ def ollama_chat(
 
     def _call() -> None:
         try:
-            resp = requests.post(
-                f"{config.OLLAMA_URL}/api/chat",
-                json={
-                    "model": effective_model,
-                    "messages": messages,
-                    "stream": False,
-                    "options": {
-                        "temperature": temperature,
-                        "num_ctx": 32768,
-                        "num_predict": max_tokens,
-                    },
-                },
-                timeout=900,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            result_holder[0] = (
-                data.get("message", {}).get("content") or "",
-                data.get("prompt_eval_count", 0),
-                data.get("eval_count", 0),
+            result_holder[0] = mod.chat(
+                messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                model=effective_model,
+                think=think,
             )
         except BaseException as exc:
             exc_holder[0] = exc
 
     label = _progress.phase_label(tag) if tag else "Thinking"
     content = ""
-    prompt_tokens = 0
-    compl_tokens = 0
 
     with _progress.LiveStatus(label) as status:
         t = threading.Thread(target=_call, daemon=True)
@@ -93,65 +95,24 @@ def ollama_chat(
             raise exc_holder[0]
 
         if result_holder[0] is not None:
-            content, prompt_tokens, compl_tokens = result_holder[0]
+            cr = result_holder[0]
+            content = cr.text
+            status.finish(prompt=cr.prompt_tokens, compl=cr.completion_tokens)
+        else:
+            status.finish()
 
-        status.finish(prompt=prompt_tokens, compl=compl_tokens)
-
-    log.debug("ollama_chat ← %d chars", len(content))
+    log.debug("llm_chat ← %d chars", len(content))
     return content
 
 
+def check_llm() -> bool:
+    """Verify connectivity / credentials for the active ``LLM_PROVIDER``."""
+    return resolve_provider_module().check()
+
+
 def check_ollama() -> bool:
-    try:
-        r = requests.get(f"{config.OLLAMA_URL}/api/tags", timeout=5)
-        available = [m["name"] for m in r.json().get("models", [])]
-        if config.MODEL not in available:
-            log.warning(
-                "Model '%s' not in Ollama — will be pulled on first use. Available: %s",
-                config.MODEL,
-                available,
-            )
-    except Exception:
-        log.exception("Cannot reach Ollama at %s", config.OLLAMA_URL)
-        return False
-    return True
-
-
-def _log_thinking(raw: str, tag: str) -> None:
-    if not raw:
-        return
-    blocks = re.findall(r"<think>([\s\S]*?)</think>", raw)
-    for block in blocks:
-        block = block.strip()
-        if not block:
-            continue
-        lines = block.splitlines()
-        total = len(lines)
-        shown = lines[:40]
-        preview = "\n".join(f"  │ {l}" for l in shown)
-        suffix = f"\n  │ … ({total - 40} more lines)" if total > 40 else ""
-        log.info("  [%s] thinking (%d lines):\n%s%s", tag, total, preview, suffix)
-
-
-def extract_json(raw: str) -> dict | None:
-    if not raw:
-        return None
-    text = re.sub(r"<think>[\s\S]*?</think>", "", raw).strip()
-    for pattern in [
-        r"```(?:json)?\s*([\s\S]*?)```",
-        r"(\{[\s\S]*\})",
-        r"(\[[\s\S]*\])",
-    ]:
-        m = re.search(pattern, text)
-        if m:
-            try:
-                return json.loads(m.group(1).strip())
-            except json.JSONDecodeError:
-                continue
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        return None
+    """Alias for :func:`check_llm` (name kept for backward compatibility)."""
+    return check_llm()
 
 
 def ollama_chat_json(
@@ -160,21 +121,44 @@ def ollama_chat_json(
     max_tokens: int = 8192,
     tag: str = "llm",
     model: str | None = None,
+    role: str | None = None,
 ) -> Any:
-    raw = ollama_chat(messages, temperature, max_tokens=max_tokens, model=model, tag=tag)
+    raw = ollama_chat(
+        messages,
+        temperature,
+        max_tokens=max_tokens,
+        model=model,
+        tag=tag,
+        think=False,
+        role=role,
+    )
     _log_thinking(raw, tag)
     result = extract_json(raw)
     if result is not None:
         return result
     log.warning("[%s] response did not parse as JSON — retrying with strict reminder", tag)
+    log.warning("[%s] unparsed raw (preview):\n%s", tag, preview_unparsed_response(raw))
     retry_messages = [
         *messages,
         {"role": "assistant", "content": raw},
         {"role": "user", "content": "Reply with ONLY the JSON object. Start with { end with }."},
     ]
-    raw2 = ollama_chat(retry_messages, temperature=0.0, max_tokens=max_tokens, model=model, tag=tag)
+    raw2 = ollama_chat(
+        retry_messages,
+        temperature=0.0,
+        max_tokens=max_tokens,
+        model=model,
+        tag=tag,
+        think=False,
+        role=role,
+    )
     _log_thinking(raw2, tag)
-    return extract_json(raw2)
+    result2 = extract_json(raw2)
+    if result2 is not None:
+        return result2
+    log.warning("[%s] JSON parse failed again after retry", tag)
+    log.warning("[%s] second unparsed raw (preview):\n%s", tag, preview_unparsed_response(raw2))
+    return None
 
 
 def _parse_plain_review(raw: str, perspective: dict) -> dict:

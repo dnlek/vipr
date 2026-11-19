@@ -1,19 +1,24 @@
 [project]
-name = "lopr"
+name = "vipr"
 version = "0.1.0"
 requires-python = ">=3.11"
+dependencies = [
+    "pathspec>=1.1.1",
+    "requests>=2.31.0",
+    "tiktoken>=0.7.0",
+]
 
 [project.scripts]
-lopr = "orchestrator.__main__:main"
+vipr = "vipr.cli:main"
 
 [tool.pytest.ini_options]
 addopts = "-v"
 
 [tool.setuptools.packages.find]
-include = ["orchestrator*"]
+include = ["orchestrator*", "vipr*"]
 
 [dependency-groups]
-dev = ["pytest>=8.0", "requests>=2.31.0"]
+dev = ["pytest>=8.0"]
 
 [tool.uv]
 package = true

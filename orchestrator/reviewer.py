@@ -1,17 +1,17 @@
 import json
 import logging
-import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from . import config
-from .executor import run_tools
+from .executor import filter_linter_output_to_touched, run_tools
 from .llm import (
+    _log_thinking,
+    _parse_plain_review,
     classify_diff,
     doc_retrieve,
     extract_json,
     ollama_chat,
-    _log_thinking,
-    _parse_plain_review,
+    preview_unparsed_response,
 )
 from .screenshots import run_playwright_screenshots
 
@@ -48,14 +48,28 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) 
 
     # Cycle-level tools ran once before reviews — hard ground truth, not opinion
     cycle_tool_results = cfg.get("cycle_tool_results", [])
+    cycle_touched_py = cfg.get("cycle_touched_py") or []
     cycle_tool_str = ""
     if cycle_tool_results:
         cycle_tool_str = "\n\nCYCLE TOOL RESULTS (executed before this review — treat as ground truth):\n"
         for tr in cycle_tool_results:
             icon = "✅" if tr["exit_code"] == 0 else "❌"
             cycle_tool_str += f"\n{icon} **{tr['name']}** (exit {tr['exit_code']})\n"
-            if tr.get("stdout"):
-                cycle_tool_str += f"```\n{tr['stdout']}\n```\n"
+            out = tr.get("stdout") or ""
+            if (
+                cycle_touched_py
+                and tr.get("exit_code")
+                and "lint" in (tr.get("name") or "").lower()
+                and out.strip()
+            ):
+                out = filter_linter_output_to_touched(out, cycle_touched_py)
+                if not out.strip():
+                    out = (
+                        "(Lint reported issues only in files not edited this cycle — "
+                        "omitted here; do not request fixes there unless the task says so.)"
+                    )
+            if out.strip():
+                cycle_tool_str += f"```\n{out}\n```\n"
             if tr.get("stderr"):
                 cycle_tool_str += f"```stderr\n{tr['stderr']}\n```\n"
 
@@ -103,7 +117,7 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) 
 
     if config.AGENT_TOOLS_ENABLED:
         from .agent_loop import run_agent_loop
-        from .tools import build_tools_prompt, REVIEW_TOOLS
+        from .tools import REVIEW_TOOLS, build_tools_prompt
         review_system = (
             system
             + "\n\nUse tools to look up specific code before writing your review.\n\n"
@@ -119,36 +133,51 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) 
             branch=cfg.get("branch", ""),
             task_id=task["id"],
             tag=perspective["name"],
+            role="review",
         )
         if result is None:
             result = _parse_plain_review("", perspective)
     else:
         _tag = f"review:{perspective['name']}"
-        raw = ollama_chat(messages, temperature=0.3, max_tokens=2048, tag=_tag)
+        raw = ollama_chat(
+            messages,
+            temperature=0.3,
+            max_tokens=2048,
+            tag=_tag,
+            think=False,
+            role="review",
+        )
         _log_thinking(raw, tag=perspective["name"])
         result = extract_json(raw or "")
 
         if result is None and raw and raw.strip():
-            snippet = re.sub(r"", "", raw).strip()[:300].replace("\n", " ")
             log.warning(
-                "Review [%s] did not parse as JSON — retrying\n  snippet: %r",
-                perspective["name"], snippet,
+                "Review [%s] did not parse as JSON — retrying\npreview:\n%s",
+                perspective["name"],
+                preview_unparsed_response(raw, max_chars=2500),
             )
             retry_messages = [
                 *messages,
                 {"role": "assistant", "content": raw},
                 {"role": "user", "content": "Reply with ONLY the JSON object. Start with { end with }."},
             ]
-            raw2 = ollama_chat(retry_messages, temperature=0.0, max_tokens=2048, tag=_tag)
+            raw2 = ollama_chat(
+                retry_messages,
+                temperature=0.0,
+                max_tokens=2048,
+                tag=_tag,
+                think=False,
+                role="review",
+            )
             _log_thinking(raw2, tag=perspective["name"])
             result = extract_json(raw2 or "")
 
             if result is None:
                 best_raw = raw2 if (raw2 and raw2.strip()) else raw
-                snippet2 = re.sub(r"", "", best_raw).strip()[:300].replace("\n", " ")
                 log.warning(
-                    "Review [%s] parse failed after retry — extracting from plain text\n  snippet: %r",
-                    perspective["name"], snippet2,
+                    "Review [%s] parse failed after retry — extracting from plain text\npreview:\n%s",
+                    perspective["name"],
+                    preview_unparsed_response(best_raw, max_chars=2500),
                 )
                 result = _parse_plain_review(best_raw, perspective)
 
@@ -161,6 +190,11 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) 
             "verdict": "approve",
             "summary": "empty response — no findings recorded",
         }
+
+    # Models often put the human role (e.g. "API/UX Designer") in "perspective" — force the
+    # stable id so downstream paths (review_*.json) never treat "/" as a directory separator.
+    if isinstance(result, dict):
+        result["perspective"] = perspective["name"]
 
     result["role"] = perspective["role"]
     result["tool_results"] = tool_results

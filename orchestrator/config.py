@@ -5,10 +5,14 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "qwen3.6:35b-a3b-q8_0"
+DEFAULT_EMBED_MODEL = "nomic-embed-text"
 DEFAULT_MAX_CYCLES = 3
 DEFAULT_THRESHOLD = 3.0
 OLLAMA_URL = "http://localhost:11434"
 DOC_FILES = ["ARCHITECTURE.md", "MANIFESTO.md", "CONTRIBUTING.md", "DECISIONS.md", "README.md"]
+
+# LLM: ollama | openai | anthropic | google (aliases gpt, claude, gemini — see providers pkg)
+DEFAULT_LLM_PROVIDER = "ollama"
 
 PERSPECTIVES: list[dict[str, str]] = [
     {
@@ -67,17 +71,18 @@ Your focus area: {focus}
 Review the provided diff carefully. Identify issues, suggest improvements, and assign a score.
 Reply with ONLY a JSON object matching this schema:
 {{
-  "perspective": "string",
-  "role": "string",
-  "score": number,
-  "verdict": "approve" | "request_changes",
-  "summary": "string",
-  "action_items": [{{"file": "string", "line": number|null, "problem": "string", "fix": "string"}}]
+    "perspective": "{name}",
+    "role": "string",
+    "score": number,
+    "verdict": "approve" | "request_changes",
+    "summary": "string",
+    "action_items": [{{"file": "string", "line": number|null, "problem": "string", "fix": "string"}}]
 }}
+The "perspective" value MUST be exactly "{name}" (the reviewer id), not a job title or role label.
 """
 
 # Mutable globals set by main() at startup
-WORK_DIR: Path = Path(".")
+WORK_DIR: Path = Path()
 REVIEWS_DIR: Path = Path("reviews")
 PROJECT_PROFILE: object = None  # ProjectProfile | None, set by main() after auto-detection
 GH_CMD: str = "gh"
@@ -87,6 +92,12 @@ GITHUB_REPO: str = ""
 GITHUB_ISSUE_LABELS: list[str] = []
 GITHUB_ISSUE_STATE: str = "open"
 MODEL: str = DEFAULT_MODEL
+LLM_PROVIDER: str = DEFAULT_LLM_PROVIDER
+# From ~/.config/vipr/config.toml + .vipr.toml [llm.api_keys] — keys: openai, anthropic, google (optional ollama)
+LLM_API_KEYS: dict[str, str] = {}
+# [llm.roles.<name>] with optional provider + model; roles: planner, implement, review, ask, fix, tool_fix, edit
+LLM_ROLE_OVERRIDES: dict[str, dict[str, str]] = {}
+EMBED_MODEL: str = DEFAULT_EMBED_MODEL
 MAX_CYCLES: int = DEFAULT_MAX_CYCLES
 THRESHOLD: float = DEFAULT_THRESHOLD
 PROJECT_CONTEXT: str = ""
@@ -102,10 +113,15 @@ MAX_TOOL_FIX_ATTEMPTS: int = 2
 PLAN_ENABLED: bool = True
 # Model used for planning; empty string means fall back to MODEL
 PLAN_MODEL: str = ""
+# Set when PLAN_MODEL / --plan-model uses ``provider:model`` (planner-only backend)
+PLAN_LLM_PROVIDER: str = ""
 
 # Agentic tool-use loop (ReAct style) — opt-in
-AGENT_TOOLS_ENABLED: bool = False
-AGENT_MAX_ROUNDS: int = 8
+AGENT_TOOLS_ENABLED: bool = True
+AGENT_MAX_ROUNDS: int = 32
+# Stop ReAct loops that repeat the same tool+args (e.g. re-reading one file forever).
+AGENT_DUPLICATE_TOOL_STREAK_WARN: int = 3
+AGENT_DUPLICATE_TOOL_STREAK_ABORT: int = 8
 # Allow LLM to run arbitrary shell commands (gated separately for safety)
 AGENT_ALLOW_RUN_COMMAND: bool = False
 
@@ -113,14 +129,61 @@ AGENT_ALLOW_RUN_COMMAND: bool = False
 # Set to 0 to disable splitting.
 MAX_EDIT_SEARCH_LINES: int = 15
 
+# Repo map: max paths after reference sort (before _MAP_CHAR_LIMIT trim).
+MAX_REPO_MAP_FILES: int = 80
+
 GIT_ENABLED: bool = True
 GH_ENABLED: bool = True
 
 
+def user_vipr_config_path() -> Path:
+    """Global defaults: ``~/.config/vipr/config.toml`` (optional)."""
+    return Path.home() / ".config" / "vipr" / "config.toml"
+
+
+def _deep_merge_dict(base: dict, overlay: dict) -> dict:
+    """Merge *overlay* into *base*; nested tables merge, scalars and lists are replaced."""
+    out = dict(base)
+    for key, val in overlay.items():
+        if key in out and isinstance(out[key], dict) and isinstance(val, dict):
+            out[key] = _deep_merge_dict(out[key], val)
+        else:
+            out[key] = val
+    return out
+
+
 def load_config_file(search_dirs: list[Path]) -> dict:
+    """
+    Load and merge TOML config: user file first, then each ``.vipr.toml`` under *search_dirs*.
+
+    Order: ``~/.config/vipr/config.toml`` (if present), then each ``search_dirs`` entry in order
+    (later paths override earlier keys at the same nesting level).
+    """
+    merged: dict = {}
+    user_path = user_vipr_config_path()
+    if user_path.is_file():
+        try:
+            with user_path.open("rb") as f:
+                merged = tomllib.load(f)
+            log.info("Loaded user vipr config: %s", user_path)
+        except OSError as exc:
+            log.warning("Could not read user vipr config %s: %s", user_path, exc)
+        except tomllib.TOMLDecodeError:
+            log.warning("Invalid TOML in user vipr config %s", user_path, exc_info=True)
+            merged = {}
+
     for d in search_dirs:
-        cfg_path = d / ".orchestrator.toml"
-        if cfg_path.exists():
+        cfg_path = Path(d).resolve() / ".vipr.toml"
+        if not cfg_path.is_file():
+            continue
+        try:
             with cfg_path.open("rb") as f:
-                return tomllib.load(f)
-    return {}
+                repo_cfg = tomllib.load(f)
+            merged = _deep_merge_dict(merged, repo_cfg)
+            log.info("Loaded repo vipr config: %s", cfg_path)
+        except OSError as exc:
+            log.warning("Could not read repo vipr config %s: %s", cfg_path, exc)
+        except tomllib.TOMLDecodeError:
+            log.warning("Invalid TOML in repo vipr config %s", cfg_path, exc_info=True)
+
+    return merged
