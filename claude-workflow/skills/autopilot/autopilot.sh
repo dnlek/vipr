@@ -1,9 +1,42 @@
 #!/usr/bin/env bash
-# Usage: autopilot.sh [init|status] [project-dir]  (dir defaults to CWD)   Stop: touch .autopilot/STOP
-# Env: BRANCH=current (work on the checked-out branch instead of autopilot/<date>; never main/master); FIVE_CAP (% of 5h window, default 80) and WEEK_CAP (% of weekly, default 85) pause the loop until the window resets; ONCE=1 (single tick); ON_IDLE=quit|repl|wait (default quit; repl opens interactive /approve when gates wait); IDLE_SLEEP (s, 3600, wait only), LIMIT_SLEEP (s, 1800), MODEL (haiku)
 set -u
-sub=""; case "${1:-}" in init|status) sub=$1; shift;; esac
-cd "${1:-.}" || exit 1
+usage() { cat <<'EOF'
+Usage: autopilot [init|status] [options] [project-dir]   (dir defaults to CWD)
+
+  init                  create .autopilot/ with defaults
+  status                print open steps, gates, usage
+  (none)                run the tick loop. Stop: touch .autopilot/STOP
+
+Options (each overrides the env var in brackets):
+  --branch daily|current  daily: autopilot/<date> (default); current: stay on checked-out branch, never main/master [BRANCH]
+  --on-idle quit|repl|wait  when nothing to do: quit (default); repl opens /approve if gates wait; wait polls again [ON_IDLE]
+  --once                  single tick [ONCE=1]
+  --five-cap PCT          pause until reset at this % of the 5h window (default 80) [FIVE_CAP]
+  --week-cap PCT          same for the weekly window (default 85) [WEEK_CAP]
+  --idle-sleep SEC        poll interval with --on-idle wait (default 3600) [IDLE_SLEEP]
+  --limit-sleep SEC       sleep after a usage-limit error (default 1800) [LIMIT_SLEEP]
+  --model NAME            tick model (default haiku) [MODEL]
+  --budget USD            per-tick budget (default 1.5) [TICK_BUDGET]
+  -h, --help              this text
+EOF
+}
+sub=""; dir=.
+while [ $# -gt 0 ]; do
+  case $1 in
+    -h|--help) usage; exit 0;;
+    init|status) sub=$1;;
+    --once) ONCE=1;;
+    --branch|--on-idle|--five-cap|--week-cap|--idle-sleep|--limit-sleep|--model|--budget)
+      [ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 2; }
+      case $1 in --branch) BRANCH=$2;; --on-idle) ON_IDLE=$2;; --five-cap) FIVE_CAP=$2;; --week-cap) WEEK_CAP=$2;;
+        --idle-sleep) IDLE_SLEEP=$2;; --limit-sleep) LIMIT_SLEEP=$2;; --model) MODEL=$2;; --budget) TICK_BUDGET=$2;; esac
+      shift;;
+    -*) echo "unknown option $1" >&2; usage >&2; exit 2;;
+    *) dir=$1;;
+  esac
+  shift
+done
+cd "$dir" || exit 1
 [ -n "$sub" ] && exec claude -p "/autopilot $sub" --model "${MODEL:-haiku}" --permission-mode acceptEdits --allowedTools "Bash(git *) Bash(ls *) Bash(grep *)"
 mkdir -p .autopilot
 # usage.json = latest rate_limit_event windows {five_hour,seven_day:{utilization,resetsAt}}; stale (reset passed) counts as 0
