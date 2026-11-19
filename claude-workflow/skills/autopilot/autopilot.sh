@@ -13,6 +13,8 @@ Options (each overrides the env var in brackets):
   --branch daily|current  daily: autopilot/<date> (default); current: stay on checked-out branch, never main/master [BRANCH]
   --on-idle quit|repl|ask|wait  when nothing to do: quit; repl opens /approve if gates wait, then exits; ask (default) opens /approve in a remote-control session (phone-reachable), then resumes ticking after you exit it; wait polls again [ON_IDLE]
   --once                  single tick [ONCE=1]
+  --rc                    start interactive sessions (hub, chat, ask/repl) with remote control, phone-reachable [RC=1]
+  --continue              resume the last claude session in this folder in those sessions [CONT=1]
   --five-cap PCT          pause until reset at this % of the 5h window (default 80) [FIVE_CAP]
   --week-cap PCT          same for the weekly window (default 85) [WEEK_CAP]
   --idle-sleep SEC        poll interval with --on-idle wait (default 3600) [IDLE_SLEEP]
@@ -28,6 +30,8 @@ while [ $# -gt 0 ]; do
     -h|--help) usage; exit 0;;
     init|status|chat|hub) sub=$1;;
     --once) ONCE=1;;
+    --rc) RC=1;;
+    --continue) CONT=1;;
     --branch|--on-idle|--five-cap|--week-cap|--idle-sleep|--limit-sleep|--model|--budget)
       [ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 2; }
       case $1 in --branch) BRANCH=$2;; --on-idle) ON_IDLE=$2;; --five-cap) FIVE_CAP=$2;; --week-cap) WEEK_CAP=$2;;
@@ -43,14 +47,15 @@ if [ -t 1 ]; then B=$'\e[1m'; D=$'\e[2m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m';
 say() { printf '%s%s%s %s\n' "$D" "$(date +%H:%M:%S)" "$Z" "$*"; }   # timestamped line
 rule() { printf '%s── %s ─────────────────────────────%s\n' "$D" "$*" "$Z"; }
 RC_NAME="autopilot-$(basename "$PWD")"
+cl() { claude ${RC:+--remote-control "$RC_NAME"} ${CONT:+--continue} "$@"; }   # interactive claude; --rc / --continue opt-in
 # session [prompt]: interactive remote-control claude; exits itself once a skill touches .autopilot/session.done
 session() {
   rm -f .autopilot/session.done
-  ( while [ ! -e .autopilot/session.done ]; do sleep 2; done; sleep 4; pkill -TERM -f "remote-control $RC_NAME" ) & local w=$!
-  claude --remote-control "$RC_NAME" "$@" </dev/tty
+  ( while [ ! -e .autopilot/session.done ]; do sleep 2; done; sleep 4; pkill -TERM -P $$ -f '(^|/)claude( |$)' ) & local w=$!
+  cl "$@" </dev/tty
   kill $w 2>/dev/null; rm -f .autopilot/session.done
 }
-[ "$sub" = chat ] && { mkdir -p .autopilot; say "chat on remote control (${RC_NAME}): /todo <request> to add work, /design to design"; session; exit 0; }
+[ "$sub" = chat ] && { mkdir -p .autopilot; say "chat ${RC:+on remote control (${RC_NAME})}: /todo <request> to add work, /design to design"; session; exit 0; }
 ev() { [ -n "${HUB:-}" ] && printf '%s %s\n' "$(date +%H:%M)" "$*" >> .autopilot/events.log; }
 wake_sleep() { local i=0; while [ $i -lt "$1" ] && [ ! -e .autopilot/WAKE ] && [ ! -e .autopilot/STOP ]; do sleep 5; i=$((i+5)); done; rm -f .autopilot/WAKE; }
 [ -n "$sub" ] && [ "$sub" != hub ] && exec claude -p "/autopilot $sub" --model "${MODEL:-haiku}" --permission-mode acceptEdits --allowedTools "Bash(git *) Bash(ls *) Bash(grep *)"
@@ -111,11 +116,11 @@ loop() { while [ ! -e .autopilot/STOP ]; do
               [ -n "$g" ] && [ "$g" != "${lastg:-}" ] && ev "gates waiting ($(printf '%s\n' "$g" | wc -l)): $(printf '%s' "$g" | tr '\n' ';') -> run /design for kind design, else /approve, with the user"
               lastg=$g; wake_sleep "${IDLE_SLEEP:-900}"
             else sleep "${IDLE_SLEEP:-3600}"; fi ;;
-      ask) if grep -qs '^kind: *design' .autopilot/gates/*.md 2>/dev/null; then say "${Y}● design needed${Z}: opening /design on remote control (${RC_NAME}); exits when done, then ticks resume"; session "/design"
-           elif ls .autopilot/gates/*.md >/dev/null 2>&1; then say "${Y}● blocked${Z}: opening /approve on remote control (${RC_NAME}); exits when all gates are decided, then ticks resume"; session "/approve"
+      ask) if grep -qs '^kind: *design' .autopilot/gates/*.md 2>/dev/null; then say "${Y}● design needed${Z}: opening /design ${RC:+on remote control (${RC_NAME})}; exits when done, then ticks resume"; session "/design"
+           elif ls .autopilot/gates/*.md >/dev/null 2>&1; then say "${Y}● blocked${Z}: opening /approve ${RC:+on remote control (${RC_NAME})}; exits when all gates are decided, then ticks resume"; session "/approve"
            else say "${G}✓ idle${Z}: nothing to do"; break; fi
            ls .autopilot/gates/*.md >/dev/null 2>&1 && { echo "gates still open; stopping"; break; } ;;
-      repl) say idle; ls .autopilot/gates/*.md >/dev/null 2>&1 && exec claude --remote-control "$RC_NAME" "/approve"; break ;;
+      repl) say idle; ls .autopilot/gates/*.md >/dev/null 2>&1 && exec claude ${RC:+--remote-control "$RC_NAME"} ${CONT:+--continue} "/approve"; break ;;
       *)    say "idle: nothing to do (--on-idle ask|wait|repl)"; break ;;
     esac
   fi
@@ -127,7 +132,7 @@ if [ "$sub" = hub ]; then
   loop >> .autopilot/live.log 2>&1 & lp=$!
   trap 'kill $lp 2>/dev/null; pkill -P $lp 2>/dev/null' EXIT
   say "hub: ticks run in background (tail -f .autopilot/live.log); events appear in the session ($RC_NAME)"
-  claude --remote-control "$RC_NAME" --model "${HUB_MODEL:-sonnet}" "You are the autopilot hub for this project. First, load the Monitor tool (ToolSearch select:Monitor) and run it on: tail -n0 -F .autopilot/events.log (timeout_ms 1800000; re-arm whenever it expires). Each event: reply with ONE short line, no tool calls, unless it says gates waiting: then start /design (kind design) or /approve with me. I may type anytime (often from a phone): /todo <request>, /design, /approve, questions. After any /todo or todo.md edit, run: touch .autopilot/WAKE. Autopilot ticks are separate headless processes: never do tick work or spawn agents for it yourself. Now: arm the monitor, then say 'hub ready' with the current open-step count (grep -c '\[ \]' todo.md)." </dev/tty
+  cl --model "${HUB_MODEL:-sonnet}" "You are the autopilot hub for this project. First, load the Monitor tool (ToolSearch select:Monitor) and run it on: tail -n0 -F .autopilot/events.log (timeout_ms 1800000; re-arm whenever it expires). Each event: reply with ONE short line, no tool calls, unless it says gates waiting: then start /design (kind design) or /approve with me. I may type anytime (often from a phone): /todo <request>, /design, /approve, questions. After any /todo or todo.md edit, run: touch .autopilot/WAKE. Autopilot ticks are separate headless processes: never do tick work or spawn agents for it yourself. Now: arm the monitor, then say 'hub ready' with the current open-step count (grep -c '\[ \]' todo.md)." </dev/tty
   exit 0
 fi
 loop
