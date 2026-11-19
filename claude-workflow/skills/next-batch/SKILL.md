@@ -7,7 +7,7 @@ description: Run several independent open todo.md steps at once with parallel co
 
 Same rules as `/next` (read `~/.claude/skills/next/SKILL.md` steps 2–4 for routing, brief and verify), with these changes:
 
-1. **Pick** up to N steps (argument; default 3, max 4) from `## Plan`, or all open steps of `#<id>`. A step qualifies only if:
+1. **Pick**: if the prompt gives `picked: <ids>` (autopilot tick), run exactly those; else run `bash ~/.claude/skills/autopilot/sched.sh` (one id per line; honors free slots, usage cap, Files clashes) and use its output. If neither is available, pick up to N steps (argument; default 3, max 4) from `## Plan`, or all open steps of `#<id>`. A step qualifies only if:
    - its needs are all `[x]`, and it doesn't need another picked step;
    - its `Files:` share no file with another picked step (same package is fine; same file is not);
    - it isn't `inline`, DB migration, or `[AUDIT]`; those run alone via `/next`.
@@ -17,5 +17,5 @@ Same rules as `/next` (read `~/.claude/skills/next/SKILL.md` steps 2–4 for rou
    Send all Agent calls in one message.
 3. **Collect.** As each report arrives, note it; don't verify until all are back.
 4. **Verify once**: run every touched package's tests + typecheck (one command each, filtered as in `/next`), then `git diff --stat`. Each agent's files must match its step. A failure goes to the agent that owns the failing file via SendMessage (2-round cap, as in `/next`).
-5. **Record** (you, sequentially): mark each passing step `[x]` in todo.md with its size, date and `Left:` line; add the CHANGELOG entries; failed steps get `[~]` + `Blocked:`.
+5. **Record** (you, sequentially): mark each passing step `[x]` in todo.md with its size, date and `Left:` line; add the CHANGELOG entries; failed or review-failed steps get `[~]` + `Blocked:`, and in an autopilot tick are re-planned via `/todo` (split or retry note) without stopping the other steps.
 6. **Output** (one line per step): `✓|✗ #<id> <letter> <name> — <tests>`, then `→ next: …`.

@@ -9,6 +9,7 @@ model: haiku
 State: `todo.md` + `.autopilot/` (`config.json`, `state.json`, `log.md`, `shots/`, `outcomes.jsonl`, `index.md`, `symbols.txt`, `learned.md`, `proposals.md`). Learned rules are hints/constraints only; they never override gates, `never_auto`, or Hard rules. Fresh context every tick.
 
 ## Args
+- `picked: <ids>` (set by autopilot.sh from `sched.sh`; ids like `#2 a`, comma-separated; `none` = launch no steps) → in step 3, run exactly those steps (`/next-batch` if ≥2, else `/next`), not "up to 4". Sensing/planning still runs. A step that fails, or fails review, is marked `[~]` + `Blocked:` and the tick re-plans it via `/todo` (split it, or add a retry note) instead of stopping the batch; the other picked steps continue.
 - `status` → print ≤10 lines: open/runnable steps, `## Review` + `## Questions` counts, last 3 log lines, usage (`.autopilot/usage.json`: 5h% and week%). Stop.
 - `init` → create `.autopilot/` with defaults below; add `.autopilot/` to `.gitignore`. Stop.
 - none → tick.

@@ -21,7 +21,7 @@
    a. [x] **Design the scheduler** (M; opus; done 2026-11-18): see Decision above.
    b. [x] **Picker** (M; sonnet; done 2026-11-18; review 8 pass; sched.test.sh 10/10 run by tick): new `claude-workflow/skills/autopilot/sched.sh`: reads `state.sh` JSON (queue, running, usage, slots) and each queued step's `Files:` from todo.md; prints ids to launch now, one per line: at most `slots - running`; none if five/week pct >= cap; skip a step whose `Files:` overlap a running or already-picked step; a step with no `Files:` is picked only when nothing runs. Do NOT edit `autopilot.sh`. Files: `claude-workflow/skills/autopilot/sched.sh` (new). Reuse: `state.sh`. `shortcut: Files overlap by path-prefix match; upgrade if globs are needed`.
       Test: `test/sched.test.sh` fixtures: disjoint Files -> both picked; overlapping -> one; no Files -> exclusive; usage >= cap -> none; 4 running -> none. Done when: all pass.
-   c. [ ] **Tick uses the picker + re-plans** (M; sonnet; waits on b, #3a: both edit autopilot.sh): tick (and `/next-batch`) take their step list from `sched.sh` instead of the fixed "up to 4"; a failed or review-failed step is marked and re-planned by the tick via `/todo` (split or retry note) instead of stopping the batch; running steps recorded in `slots.json` as before. Files: `claude-workflow/skills/autopilot/autopilot.sh`, `skills/autopilot/SKILL.md`, `skills/next-batch/SKILL.md`.
+   c. [x] done 2026-11-18. Left: no live ONCE=1 tick run (needs real claude); picker covered by sched.test.sh only. **Tick uses the picker + re-plans** (M; sonnet; waits on b, #3a: both edit autopilot.sh): tick (and `/next-batch`) take their step list from `sched.sh` instead of the fixed "up to 4"; a failed or review-failed step is marked and re-planned by the tick via `/todo` (split or retry note) instead of stopping the batch; running steps recorded in `slots.json` as before. Files: `claude-workflow/skills/autopilot/autopilot.sh`, `skills/autopilot/SKILL.md`, `skills/next-batch/SKILL.md`.
       Test: `ONCE=1` tick on a fixture with 2 disjoint + 1 clashing step launches 2; a failing step is re-planned in todo.md. Done when: pass; `bash -n autopilot.sh` clean.
 
 
@@ -70,6 +70,10 @@
 10. [ ] **#10 — Let ticks run test scripts (allowlist)** (S; 2026-11-18; Daniel, approved). Headless ticks can't run `bash test/*.sh`, `jq`, `python3`, `pytest`, so steps never finish (`.claude/settings.local.json` is not honoured by `claude -p --allowedTools`). Steps in order:
    a. [x] **Extend --allowedTools** (done 2026-11-18; review 9 pass; uncommitted: autopilot.sh also holds other pending hub hunks, commit by hand) (S; haiku; approved 2026-11-18; run first): in `claude-workflow/skills/autopilot/autopilot.sh` append `Bash(bash *) Bash(jq *) Bash(python3 *) Bash(pytest *)` inside the quoted `--allowedTools` strings at lines `:116` and `:125` (tick and release commands; not `:87`, read-only status). Edit only; no command needs to run. Files: `claude-workflow/skills/autopilot/autopilot.sh`. Not: other flags, caps.
       Test: `grep -c 'Bash(pytest' claude-workflow/skills/autopilot/autopilot.sh` is 2. Done when: both lines carry the four entries.
+
+## Review
+
+- [ ] **#2c** tick uses picker (uncommitted; autopilot.sh also holds older hub hunks). Reviewer 6, conf 0.4: missing `ONCE=1` fixture test (2 disjoint + 1 clashing → 2 launched; failing step re-planned). Wiring checked by grep (`autopilot.sh:126-128`), `sched.test.sh` 10/10. Approve to commit, or ask for the fixture test first. `/approve` or `[skip]`.
 
 ## Questions
 
