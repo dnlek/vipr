@@ -1,0 +1,16 @@
+---
+name: ship
+description: Commit the finished todo steps, push, and deploy if asked. Use for "/ship", "/ship deploy", "commit and push", "commit, push and deploy".
+model: haiku
+---
+
+# Ship (mechanical: the CHANGELOG already says what changed)
+
+1. **Check.** Run `npx vitest run` from the repo root, piped through `grep -E "Tests |Test Files|FAIL"`, and the typecheck of each package touched. If anything fails, stop and report the failing names. Don't fix.
+2. **Group.** `git status --short` and `git diff --stat`. One commit per todo item (`#id`), from the CHANGELOG entries added since the last commit. Files that two items share go in the later commit. Leave files that belong to no finished step unstaged, and say so.
+3. **Message** per commit, from the item's CHANGELOG entry:
+   `<type>(<scope>): <summary> (#<id> <letters>)`, then 1–3 `- ` lines, then the attribution lines from the session's system reminder.
+   type: feat, fix, refactor, perf, test, chore, or docs. Scope: the area name used in recent `git log --oneline -10`.
+4. **Push.** `git push`. If it's rejected, run `git pull --rebase` once and push again; if that conflicts, stop and report.
+5. **Deploy** only when the argument says `deploy`: run `npm run deploy` piped through `grep -E "\[(OK|ERR|WARN)\]"`. If the CHANGELOG entry mentions the consumer, also run `npm run deploy:consumer`.
+6. **Output:** one line per commit (`hash subject`), `pushed`, and `deployed: <targets>` or `not deployed`.
