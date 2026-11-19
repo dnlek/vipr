@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Tests ready.sh: announces "ready to test" / "ready to ship" once per item.
+set -u
+D="$(cd "$(dirname "$0")/.." && pwd)"
+fail=0
+ok() { echo "ok - $1"; }
+bad() { echo "FAIL - $1: $2"; fail=1; }
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+
+mk() { # fresh fixture repo in $T/$1, cwd there
+  rm -rf "$T/$1"; mkdir -p "$T/$1/.autopilot"; cd "$T/$1" || exit 1
+  git init -q -b main; git config user.email t@t; git config user.name t
+  cat > todo.md <<'M'
+# todo
+1. [ ] **#1 — Done thing** (M)
+   a. [x] **A** (S; sonnet). Files: `a.sh`.
+      Test: `t/a.sh` passes.
+   b. [x] **B** (S; sonnet).
+      Test: second line.
+2. [ ] **#2 — Open thing** (M)
+   a. [x] **A** (S)
+   b. [ ] **B** (S)
+3. [ ] **#3 — Half** (M)
+   a. [x] **A** (S)
+   b. [~] **B** (S)
+M
+  git add -A; git commit -qm init
+}
+ahead() { git switch -qc feat; echo x > f; git add f; git commit -qm f; }
+
+mk a
+out=$(bash "$D/ready.sh")
+[ "$out" = "ready to test #1 Done thing: \`t/a.sh\` passes. second line." ] && ok "test line" || bad "test line" "$out"
+[ -z "$(bash "$D/ready.sh")" ] && ok "second run silent (not ahead)" || bad "second run" "nonempty"
+ahead
+out=$(bash "$D/ready.sh")
+[ "$out" = "ready to ship #1 Done thing: say merge (to main), deploy preview, or deploy prod" ] && ok "ship line" || bad "ship line" "$out"
+[ -z "$(bash "$D/ready.sh")" ] && ok "ship once" || bad "ship once" "nonempty"
+
+mk b; ahead; echo "#1 test" > .autopilot/ready.seen
+echo '{"id":"#1a","result":"review"}' > .autopilot/outcomes.jsonl
+[ -z "$(bash "$D/ready.sh")" ] && ok "review outcome blocks ship" || bad "review" "nonempty"
+printf '%s\n' '{"id":"#1a","result":"review"}' '{"id":"#1a","result":"done"}' > .autopilot/outcomes.jsonl
+bash "$D/ready.sh" | grep -q '^ready to ship #1' && ok "latest outcome wins" || bad "latest outcome" "no ship"
+
+mk c; ahead; echo "#1 test" > .autopilot/ready.seen; echo dirty > g
+[ -z "$(bash "$D/ready.sh")" ] && ok "dirty tree blocks ship" || bad "dirty" "nonempty"
+
+mk d; ahead; echo "#1 test" > .autopilot/ready.seen   # item without any Test: line
+printf '1. [ ] **#1 — No tests** (M)\n   a. [x] **A** (S)\n' > todo.md; git commit -qam notests   # keep tree clean so only the review check can block
+echo '{"id":"#1a","result":"review"}' > .autopilot/outcomes.jsonl
+[ -z "$(bash "$D/ready.sh")" ] && ok "no Test: line, review still blocks ship" || bad "no Test: line" "nonempty"
+
+exit $fail

@@ -4,6 +4,7 @@
 set -euo pipefail
 W=${COLUMNS:-40}
 NOW=${LANES_NOW:-$(date +%s)}
+. "$(dirname "$0")/paint.sh"
 COLOR=0
 { [ -t 1 ] || [ -n "${FORCE_COLOR:-}" ]; } && COLOR=1
 
@@ -30,8 +31,5 @@ def bar($l; $u): (([([($u.pct/10)|floor,0]|max),10]|min)) as $n
 + (if .usage.week then [bar("week "; .usage.week)] else [] end)
 | .[] | .[1] as $t | "\(.[0])\t" + (if ($t|length) > $w then $t[0:($w-1)]+"…" else $t end)
 ' | while IFS=$'\t' read -r c t; do
-  if [ "$COLOR" = 1 ]; then
-    case $c in r) printf '\033[31m%s\033[0m\n' "$t";; g) printf '\033[32m%s\033[0m\n' "$t";;
-      y) printf '\033[33m%s\033[0m\n' "$t";; d) printf '\033[2m%s\033[0m\n' "$t";; *) printf '%s\n' "$t";; esac
-  else printf '%s\n' "$t"; fi
+  paint "$c" "$t"
 done
