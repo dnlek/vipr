@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -u
 usage() { cat <<'EOF'
-Usage: autopilot [init|status|chat|hub] [options] [project-dir]   (dir defaults to CWD)
+Usage: autopilot [init|status|tasks|chat|hub] [options] [project-dir]   (dir defaults to CWD)
 
   init                  create .autopilot/ with defaults
   status                print open steps, gates, usage
+  tasks                 list what is running, queued next, and blocked (no LLM, instant)
   hub                   always-on remote-control session + background tick loop: events stream into it, type there (phone ok) to /todo, /design, /approve; exit it to stop [HUB_MODEL=sonnet]
   chat                  open a session any time (remote-control, phone-reachable): /todo to add work, /design to design
   (none)                run the tick loop. Stop: touch .autopilot/STOP
@@ -28,7 +29,7 @@ sub=""; dir=.
 while [ $# -gt 0 ]; do
   case $1 in
     -h|--help) usage; exit 0;;
-    init|status|chat|hub) sub=$1;;
+    init|status|tasks|chat|hub) sub=$1;;
     --once) ONCE=1;;
     --rc) RC=1;;
     --rc=*) RC=${1#--rc=}; [ -n "$RC" ] || RC=1;;
@@ -59,6 +60,44 @@ session() {
 [ "$sub" = chat ] && { mkdir -p .autopilot; say "chat ${RC:+on remote control (${RC_NAME})}: /todo <request> to add work, /design to design"; session; exit 0; }
 ev() { [ -n "${HUB:-}" ] && printf '%s %s\n' "$(date +%H:%M)" "$*" >> .autopilot/events.log; }
 wake_sleep() { local i=0; while [ $i -lt "$1" ] && [ ! -e .autopilot/WAKE ] && [ ! -e .autopilot/STOP ]; do sleep 5; i=$((i+5)); done; rm -f .autopilot/WAKE; }
+tasks() {
+  local P=$'\e[0m'; printf '%srunning%s\n' "$B" "$Z"
+  local pids; pids=$(pgrep -f '[c]laude.* -p /(autopilot|merge|deploy)' | tr '\n' ' ')
+  [ -n "$pids" ] && { printf '  tick running (pid %s)\n' "${pids% }"; tail -1 .autopilot/live.log 2>/dev/null | cut -c1-120 | sed 's/^/    /'; } || echo "  idle"
+  for f in .autopilot/commands/*.md; do [ -e "$f" ] && printf '  queued release: %s\n' "$(basename "$f" .md)"; done
+  [ -e .autopilot/STOP ] && echo "  STOP file present"
+  [ -f todo.md ] || { echo "no todo.md"; return; }
+  awk -v B="$B" -v Z="$Z" '
+    function flush(  i,n,k,w,j,m,gated,why) {
+      for (i=1;i<=ns;i++) {
+        if (st[i]=="x"||st[i]=="-") continue
+        why=""
+        if (st[i]=="~") why="failed review"
+        else {
+          n=split(nd[i],w,/[^a-z]+/)
+          for (j=1;j<=n;j++) if (w[j]!="" && length(w[j])==1 && (w[j] in done)==0 && w[j]!=let[i] && (w[j] in have)) why="waits on " w[j]
+          if (why=="" && tx[i] ~ /needs user|[Aa]pproves|spends|OpenRouter|[Pp]rod|R2|[Dd]eploy|never_auto/ && tx[i] !~ /approved 20/) why="gated (needs approval)"
+        }
+        line=sprintf("  %s %s %s", id, let[i], nm[i])
+        if (why=="") { nextn++; nextl[nextn]=line " [" md[i] "]" } else { bl++; bll[bl]=line "  — " why }
+      }
+      ns=0; delete done; delete have
+    }
+    /^(## |[0-9]+\. )/ && /#[0-9]+/ { flush(); match($0,/#[0-9]+/); id=substr($0,RSTART,RLENGTH); next }
+    match($0,/^[ \t]*[a-z]\. \[.\] /) {
+      ns++; l=substr($0,RSTART,RLENGTH); sub(/^[ \t]*/,"",l); let[ns]=substr(l,1,1); st[ns]=substr(l,5,1)
+      t=substr($0,RLENGTH+1); tx[ns]=t; nm[ns]=t; sub(/^\*\*/,"",nm[ns]); sub(/\*\*.*/,"",nm[ns])
+      md[ns]="?"; if (match(t,/\([^)]*\)/)) { m=substr(t,RSTART+1,RLENGTH-2); md[ns]=m; if (match(m,/needs [^;)]*/)) nd[ns]=substr(m,RSTART+6,RLENGTH-6); sub(/;? *needs.*/,"",md[ns]) }
+      have[let[ns]]=1; if (st[ns]=="x") done[let[ns]]=1
+    }
+    END { flush()
+      printf "%snext%s\n", B, Z; for (i=1;i<=nextn;i++) print nextl[i]; if (!nextn) print "  none"
+      printf "%sblocked%s\n", B, Z; for (i=1;i<=bl;i++) print bll[i]; if (!bl) print "  none" }
+  ' todo.md
+  local g q; g=$(ls .autopilot/gates/*.md 2>/dev/null | wc -l); q=$(awk '/^## Questions/{f=1;next}/^## /{f=0}f&&/[^ ]/' todo.md | wc -l)
+  echo "  gate packets: $g (/approve) · open questions: $q (/unblock)"
+}
+[ "$sub" = tasks ] && { tasks; exit 0; }
 [ -n "$sub" ] && [ "$sub" != hub ] && exec claude -p "/autopilot $sub" --model "${MODEL:-haiku}" --permission-mode acceptEdits --allowedTools "Bash(git *) Bash(ls *) Bash(grep *)"
 mkdir -p .autopilot
 # usage.json = latest rate_limit_event windows {five_hour,seven_day:{utilization,resetsAt}}; stale (reset passed) counts as 0
