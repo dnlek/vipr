@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 set -u
 usage() { cat <<'EOF'
-Usage: autopilot [init|status|tasks|chat|hub] [options] [project-dir]   (dir defaults to CWD)
+Usage: autopilot [init|status|tasks|state|ui|migrate|chat|hub] [options] [project-dir]   (dir defaults to CWD)
 
   init                  create .autopilot/ with defaults
   status                print open steps, gates, usage
-  tasks                 list what is running, queued next, and blocked (no LLM, instant)
+  tasks [--watch]       pipeline view: slots, queue, blocked, gates (no LLM, instant); --watch redraws every 2s
+  state                 print raw pipeline state JSON
+  ui [--port N]         serve the live pipeline view over http (prints URL with key; default port 8787)
+  migrate [--create [--yes]|--rewrite [--apply]]  dry run: map todo.md #ids to issues, flag collisions; --create makes one issue per open item (label todo) + idmap; --rewrite renumbers ids in todo.md/.autopilot (dry unless --apply)
   hub                   always-on remote-control session + background tick loop: events stream into it, type there (phone ok) to /todo, /design, /approve; exit it to stop [HUB_MODEL=sonnet]
   chat                  open a session any time (remote-control, phone-reachable): /todo to add work, /design to design
   (none)                run the tick loop. Stop: touch .autopilot/STOP
@@ -29,8 +32,11 @@ sub=""; dir=.
 while [ $# -gt 0 ]; do
   case $1 in
     -h|--help) usage; exit 0;;
-    init|status|tasks|chat|hub) sub=$1;;
+    init|status|tasks|state|ui|migrate|chat|hub) sub=$1;;
+    --watch) WATCH=1;;
+    --port) [ $# -ge 2 ] || { echo "--port needs a value" >&2; exit 2; }; UIPORT=$2; shift;;
     --once) ONCE=1;;
+    --create|--yes|--rewrite|--apply) MIG="${MIG:-} $1";;
     --rc) RC=1;;
     --rc=*) RC=${1#--rc=}; [ -n "$RC" ] || RC=1;;
     --continue) CONT=1;;
@@ -59,45 +65,25 @@ session() {
 }
 [ "$sub" = chat ] && { mkdir -p .autopilot; say "chat ${RC:+on remote control (${RC_NAME})}: /todo <request> to add work, /design to design"; session; exit 0; }
 ev() { [ -n "${HUB:-}" ] && printf '%s %s\n' "$(date +%H:%M)" "$*" >> .autopilot/events.log; }
+clear_slots() { [ -d .autopilot ] && printf '[]\n' > .autopilot/slots.json; }
 wake_sleep() { local i=0; while [ $i -lt "$1" ] && [ ! -e .autopilot/WAKE ] && [ ! -e .autopilot/STOP ]; do sleep 5; i=$((i+5)); done; rm -f .autopilot/WAKE; }
 tasks() {
-  local P=$'\e[0m'; printf '%srunning%s\n' "$B" "$Z"
-  local pids; pids=$(pgrep -f '[c]laude.* -p /(autopilot|merge|deploy)' | tr '\n' ' ')
-  [ -n "$pids" ] && { printf '  tick running (pid %s)\n' "${pids% }"; tail -1 .autopilot/live.log 2>/dev/null | cut -c1-120 | sed 's/^/    /'; } || echo "  idle"
-  for f in .autopilot/commands/*.md; do [ -e "$f" ] && printf '  queued release: %s\n' "$(basename "$f" .md)"; done
-  [ -e .autopilot/STOP ] && echo "  STOP file present"
-  [ -f todo.md ] || { echo "no todo.md"; return; }
-  awk -v B="$B" -v Z="$Z" '
-    function flush(  i,n,k,w,j,m,gated,why) {
-      for (i=1;i<=ns;i++) {
-        if (st[i]=="x"||st[i]=="-") continue
-        why=""
-        if (st[i]=="~") why="failed review"
-        else {
-          n=split(nd[i],w,/[^a-z]+/)
-          for (j=1;j<=n;j++) if (w[j]!="" && length(w[j])==1 && (w[j] in done)==0 && w[j]!=let[i] && (w[j] in have)) why="waits on " w[j]
-          if (why=="" && tx[i] ~ /needs user|[Aa]pproves|spends|OpenRouter|[Pp]rod|R2|[Dd]eploy|never_auto/ && tx[i] !~ /approved 20/) why="gated (needs approval)"
-        }
-        line=sprintf("  %s %s %s", id, let[i], nm[i])
-        if (why=="") { nextn++; nextl[nextn]=line " [" md[i] "]" } else { bl++; bll[bl]=line "  — " why }
-      }
-      ns=0; delete done; delete have
-    }
-    /^(## |[0-9]+\. )/ && /#[0-9]+/ { flush(); match($0,/#[0-9]+/); id=substr($0,RSTART,RLENGTH); next }
-    match($0,/^[ \t]*[a-z]\. \[.\] /) {
-      ns++; l=substr($0,RSTART,RLENGTH); sub(/^[ \t]*/,"",l); let[ns]=substr(l,1,1); st[ns]=substr(l,5,1)
-      t=substr($0,RLENGTH+1); tx[ns]=t; nm[ns]=t; sub(/^\*\*/,"",nm[ns]); sub(/\*\*.*/,"",nm[ns])
-      md[ns]="?"; if (match(t,/\([^)]*\)/)) { m=substr(t,RSTART+1,RLENGTH-2); md[ns]=m; if (match(m,/needs [^;)]*/)) nd[ns]=substr(m,RSTART+6,RLENGTH-6); sub(/;? *needs.*/,"",md[ns]) }
-      have[let[ns]]=1; if (st[ns]=="x") done[let[ns]]=1
-    }
-    END { flush()
-      printf "%snext%s\n", B, Z; for (i=1;i<=nextn;i++) print nextl[i]; if (!nextn) print "  none"
-      printf "%sblocked%s\n", B, Z; for (i=1;i<=bl;i++) print bll[i]; if (!bl) print "  none" }
-  ' todo.md
-  local g q; g=$(ls .autopilot/gates/*.md 2>/dev/null | wc -l); q=$(awk '/^## Questions/{f=1;next}/^## /{f=0}f&&/[^ ]/' todo.md | wc -l)
-  echo "  gate packets: $g (/approve) · open questions: $q (/unblock)"
+  local d; d=$(dirname "$(readlink -f "$0")")
+  bash "$d/state.sh" | bash "$d/lanes.sh"
 }
-[ "$sub" = tasks ] && { tasks; exit 0; }
+tasks_watch() {
+  trap 'printf "\e[?25h"; exit 0' INT TERM; trap 'printf "\e[?25h"' EXIT
+  printf '\e[?25l\e[2J'
+  while :; do
+    local out; out=$(tasks 2>&1)
+    printf '\e[H%s\e[J' "$out"
+    sleep 2
+  done
+}
+[ "$sub" = state ] && { d=$(dirname "$(readlink -f "$0")"); exec bash "$d/state.sh"; }
+[ "$sub" = ui ] && { exec python3 "$(dirname "$(readlink -f "$0")")/ui.py" --dir "$PWD" ${UIPORT:+--port "$UIPORT"}; }
+[ "$sub" = tasks ] && { if [ -n "${WATCH:-}" ]; then tasks_watch; else tasks; fi; exit 0; }
+[ "$sub" = migrate ] && exec "$(dirname "$(readlink -f "$0")")/../issues/migrate.sh" ${MIG:-}
 [ -n "$sub" ] && [ "$sub" != hub ] && exec claude -p "/autopilot $sub" --model "${MODEL:-haiku}" --permission-mode acceptEdits --allowedTools "Bash(git *) Bash(ls *) Bash(grep *)"
 mkdir -p .autopilot
 # usage.json = latest rate_limit_event windows {five_hour,seven_day:{utilization,resetsAt}}; stale (reset passed) counts as 0
@@ -138,9 +124,11 @@ loop() { while [ ! -e .autopilot/STOP ]; do
     --permission-mode acceptEdits \
     --allowedTools "Bash(npm *) Bash(npx *) Bash(git *) Bash(grep *) Bash(ls *) Bash(curl *) Bash(wrangler *)" \
     --output-format stream-json --verbose 2>&1 | tee "$raw" \
+    | tee >(jq -nR --unbuffered -r -f "$(dirname "$(readlink -f "$0")")/slots.jq" | while IFS= read -r l; do printf '%s\n' "$l" > .autopilot/slots.json.tmp && mv .autopilot/slots.json.tmp .autopilot/slots.json; done) \
     | tee >(if [ -n "${HUB:-}" ]; then jq -nrR --unbuffered -f "$(dirname "$(readlink -f "$0")")/agents.jq" | while read -r l; do ev "$l"; done; else cat >/dev/null; fi) \
     | jq -rR --unbuffered -f "$(dirname "$(readlink -f "$0")")/progress.jq"
   rc=${PIPESTATUS[0]}
+  sleep 0.3; clear_slots   # process substitutions may still be flushing
   out=$(jq -r 'select(.type=="result") | .result // empty' "$raw" 2>/dev/null)
   jq -c 'select(.type=="rate_limit_event") | .rate_limit_info.unifiedWindows' "$raw" 2>/dev/null | tail -1 > .autopilot/usage.new && [ -s .autopilot/usage.new ] && mv .autopilot/usage.new .autopilot/usage.json
   u5=$(pct five_hour); u7=$(pct seven_day)
@@ -177,10 +165,14 @@ done; }
 if [ "$sub" = hub ]; then
   HUB=1; ON_IDLE=wait; : > .autopilot/events.log; rm -f .autopilot/WAKE .autopilot/STOP
   loop >> .autopilot/live.log 2>&1 & lp=$!
-  trap 'kill $lp 2>/dev/null; pkill -P $lp 2>/dev/null' EXIT
+  python3 "$(dirname "$(readlink -f "$0")")/ui.py" --dir "$PWD" ${UIPORT:+--port "$UIPORT"} > .autopilot/ui.out 2>&1 & up=$!
+  trap 'kill $lp $up 2>/dev/null; pkill -P $lp 2>/dev/null; clear_slots' EXIT
+  for _ in 1 2 3 4 5 6 7 8 9 10; do url=$(head -1 .autopilot/ui.out 2>/dev/null); [ -n "$url" ] && break; sleep 0.5; done
+  [ -n "${url:-}" ] && { say "hub: pipeline view $url"; ev "hub: pipeline view $url"; }
   say "hub: ticks run in background (tail -f .autopilot/live.log); events appear in the session ($RC_NAME)"
   hub_rules="You are the autopilot hub for this project: a chat front-end to a background tick loop. Events arrive from .autopilot/events.log (Monitor). Event: reply with ONE short line, no tool calls; 'gates waiting' → start /design (kind design) or /approve with the user. Messages from the user: (1) QUESTION (status, why, how, what's next, code) → answer directly, read-only (todo.md, .autopilot/, git log, grep/Read); be brief. (2) REQUEST TO DO SOMETHING → never do the work yourself and never edit source: run the /todo skill to plan it into todo.md (ungated unless it truly needs the user), then touch .autopilot/WAKE so the next tick runs it, and reply with the item id + 'queued'. When later events show its tick/agents finishing, say so in one line with the id. Design or open-ended asks → /design. (3) RELEASE words: 'merge' → /merge, 'deploy preview' → /deploy-preview, 'deploy prod/production' → /deploy-prod. Run them only on the user's explicit say-so, never chain or suggest-and-run; each confirms itself, then queues the act for the next tick (autopilot runs it in the background; 'now' runs it inline). Relay the 'release:' event when it lands. (4) If unsure which, ask one short question. Ticks are separate headless processes: never spawn agents for tick work."
   cl --model "${HUB_MODEL:-sonnet}" --append-system-prompt "$hub_rules" "Load the Monitor tool (ToolSearch select:Monitor) and arm it on: tail -n0 -F .autopilot/events.log (timeout_ms 1800000; re-arm whenever it expires). Then say 'hub ready' with the open-step count (grep -c '\\[ \\]' todo.md)." </dev/tty
   exit 0
 fi
+trap clear_slots EXIT
 loop

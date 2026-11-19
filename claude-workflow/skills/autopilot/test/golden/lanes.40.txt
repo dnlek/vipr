@@ -1,0 +1,10 @@
+tick 123: 12:00:01 tick: dispatched #2 a
+slot 1  #1 b code-writer: parse the sta…
+slot 2  #2 a haiku: rename flags 50s
+slot 3  idle
+queue #1 c → #1 d
+blocked #3 a waits on b
+blocked #3 b gated (needs approval)
+review 2 · gates 1 · questions 0 · rele…
+5h   ██░░░░░░░░ 25% / cap 80
+week █████████░ 90% / cap 85

@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Prints pipeline state as one JSON line (no LLM). Run from project root.
+# Ports tasks() awk + pct() from autopilot.sh.
+A=.autopilot
+pids=$(pgrep -f '[c]laude.* -p /(autopilot|merge|deploy)' | head -1)
+last=$(tail -1 $A/live.log 2>/dev/null | cut -c1-120)
+pct() { jq -r --arg k "$1" --argjson n "$(date +%s)" '(.[$k] // {}) | if (.resetsAt // 0) > $n then ((.utilization // 0)*1000|floor/10) else 0 end' $A/usage.json 2>/dev/null || echo 0; }
+rec=""; q=0
+if [ -f todo.md ]; then
+rec=$(awk '
+  function flush(  i,n,w,j,why) {
+    for (i=1;i<=ns;i++) {
+      if (st[i]=="x"||st[i]=="-") continue
+      why=""
+      if (st[i]=="~") why="failed review"
+      else {
+        n=split(nd[i],w,/[^a-z]+/)
+        for (j=1;j<=n;j++) if (w[j]!="" && length(w[j])==1 && (w[j] in done)==0 && w[j]!=let[i] && (w[j] in have)) why="waits on " w[j]
+        if (why=="" && tx[i] ~ /needs user|[Aa]pproves|spends|OpenRouter|never_auto|(^|[^A-Za-z])([Pp]rod|R2|[Dd]eploy)([^A-Za-z]|$)/ && tx[i] !~ /approved 20/) why="gated (needs approval)"
+      }
+      if (why=="") printf "Q\t%s %s\t%s\t%s\n", id, let[i], nm[i], md[i]; else printf "B\t%s %s\t%s\t%s\n", id, let[i], nm[i], why
+    }
+    ns=0; delete done; delete have
+  }
+  /^(## |[0-9]+\. )/ && /#[0-9]+/ { flush(); match($0,/#[0-9]+/); id=substr($0,RSTART,RLENGTH); next }
+  match($0,/^[ \t]*[a-z]\. \[.\] /) {
+    ns++; l=substr($0,RSTART,RLENGTH); sub(/^[ \t]*/,"",l); let[ns]=substr(l,1,1); st[ns]=substr(l,5,1)
+    t=substr($0,RLENGTH+1); tx[ns]=t; nm[ns]=t; sub(/^\*\*/,"",nm[ns]); sub(/\*\*.*/,"",nm[ns])
+    md[ns]="?"; if (match(t,/\([^)]*\)/)) { m=substr(t,RSTART+1,RLENGTH-2); md[ns]=m; if (match(m,/needs [^;)]*/)) nd[ns]=substr(m,RSTART+6,RLENGTH-6); sub(/;? *needs.*/,"",md[ns]) }
+    have[let[ns]]=1; if (st[ns]=="x") done[let[ns]]=1
+  }
+  END { flush() }' todo.md)
+q=$(awk '/^## Questions/{f=1;next}/^## /{f=0}f&&/[^ ]/' todo.md | wc -l)
+rv=$(awk '/^## Review/{f=1;next}/^## /{f=0}f&&/^[-0-9*]+[.)]? *\[ \]/' todo.md 2>/dev/null | wc -l)
+fi
+g=$(ls $A/gates/*.md 2>/dev/null | wc -l)
+rel=$(for f in $A/commands/*.md; do [ -e "$f" ] && basename "$f" .md; done)
+run='[]'; [ -s $A/slots.json ] && run=$(jq -c . $A/slots.json 2>/dev/null || echo '[]')
+stop=false; [ -e $A/STOP ] && stop=true
+jq -nc --argjson run "$run" --arg pid "$pids" --arg last "$last" --arg rec "$rec" --arg rel "$rel" \
+  --argjson q "${q:-0}" --argjson rv "${rv:-0}" --argjson g "$g" --argjson stop $stop \
+  --argjson u5 "$(pct five_hour)" --argjson u7 "$(pct seven_day)" \
+  --argjson c5 "${FIVE_CAP:-80}" --argjson c7 "${WEEK_CAP:-85}" \
+  --arg log "$(tail -5 $A/log.md 2>/dev/null)" '
+  ($rec|split("\n")|map(select(length>0)|split("\t"))) as $r |
+  {slots:4, running:$run,
+   tick:(if $pid=="" then null else {pid:($pid|tonumber), last:$last} end),
+   queue:[$r[]|select(.[0]=="Q")|{id:.[1],name:.[2],meta:.[3]}],
+   blocked:[$r[]|select(.[0]=="B")|{id:.[1],name:.[2],why:.[3]}],
+   review:$rv, gates:$g, questions:$q, releases:($rel|split("\n")|map(select(length>0))),
+   stop:$stop, usage:{five:{pct:$u5,cap:$c5},week:{pct:$u7,cap:$c7}},
+   log:($log|split("\n")|map(select(length>0)))}'
