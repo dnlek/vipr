@@ -5,6 +5,7 @@ H="$(cd "$(dirname "$0")/.." && pwd)/hubline.sh"
 fail=0
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin"
+printf '#!/bin/sh\n[ -n "${FAKE_ET:-}" ] && { echo "  $FAKE_ET"; exit 0; }\nexit 1\n' > "$T/bin/ps"; chmod +x "$T/bin/ps"
 printf '#!/bin/sh\n[ -n "${FAKE_TICK:-}" ] && { echo 123; exit 0; }\nexit 1\n' > "$T/bin/pgrep"; chmod +x "$T/bin/pgrep"
 # fx <name>: fresh project with 2 open steps + usage 62%
 fx() {
@@ -18,7 +19,7 @@ chk() { case "$2" in *"$3"*) echo "ok - $1";; *) echo "FAIL - $1: got '$2' want 
 fx work
 printf '[{"id":"1","desc":"coder: add the very long description of thing","since":1}]\n' > .autopilot/slots.json
 o=$(FAKE_TICK=1 run)
-chk working "$o" "⏳ working · 1 agents · coder: add the very long desc"
+chk working "$o" " working · 1 agents · coder: add the very long desc"
 chk work5h "$o" "5h 62%"
 chk next-id "$o" "⏭#"
 l1=$(head -1 <<<"$o")
@@ -34,12 +35,30 @@ n=$(grep -c '^│ ·$' <<<"$o"); [ "$n" = 2 ] && echo "ok - 2 empty" || { echo "
 chk lane-desc "$o" "│ code-writer: one · 2m"
 chk queue-line "$o" '⏭ next: #1 a "Sa" (S; sonnet) · #1 b "Sb" (S; sonnet) · +3 more'
 case "$o" in *⛔*) echo "FAIL - no blocked line expected"; fail=1;; *) echo "ok - no blocked";; esac
+# spinner: HUBLINE_NOW 1s apart -> different frame; lane elapsed 3m12s
+rn() { HUBLINE_NOW=$1 FAKE_TICK=1 run | head -1 | cut -d' ' -f1; }
+f1=$(rn 1000); f2=$(rn 1001)
+[ -n "$f1" ] && [ "$f1" != "$f2" ] && echo "ok - spinner frame differs" || { echo "FAIL - spinner '$f1' '$f2'"; fail=1; }
+fx el; printf '[{"id":"a","desc":"coder: x","since":%s}]\n' "$(( 5000 - 192 ))" > .autopilot/slots.json
+chk elapsed "$(HUBLINE_NOW=5000 FAKE_TICK=1 run)" "│ coder: x · 3m12s"
+chk elapsed-hours "$(HUBLINE_NOW=$(( 5000 + 3600 - 192 )) FAKE_TICK=1 run)" "│ coder: x · 1h0m0s"
 fx idle1; echo '[]' > .autopilot/slots.json; printf '1. [x] **#1 — x** (M)\n' > todo.md
+for t in 1000 1001; do case $(HUBLINE_NOW=$t FAKE_TICK=1 run | head -1) in "● idle"*) echo "ok - idle static $t";; *) echo "FAIL - idle animated $t"; fail=1;; esac; done
 n=$(FAKE_TICK=1 run | wc -l); [ "$n" = 2 ] && echo "ok - idle 2 lines (status + hint)" || { echo "FAIL - idle lines $n"; fail=1; }
 fx stop1; touch .autopilot/STOP
 n=$(FAKE_TICK=1 run | wc -l); [ "$n" = 1 ] && echo "ok - stopped 1 line" || { echo "FAIL - stopped lines $n"; fail=1; }
 fx tick; echo '[]' > .autopilot/slots.json
-chk tick "$(FAKE_TICK=1 run)" "⏳ tick running · 5h 62%"
+chk tick "$(FAKE_TICK=1 run)" " tick running · 5h 62%"
+case $(FAKE_TICK=1 run | head -1) in [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]" tick"*) echo "ok - spinner prefix";; *) echo "FAIL - spinner prefix"; fail=1;; esac
+# tick elapsed: ps stub reports tick age; STATE_NOW/HUBLINE_NOW pin the clock
+chk tick-elapsed "$(FAKE_ET=192 STATE_NOW=5000 HUBLINE_NOW=5000 FAKE_TICK=1 run)" " tick running · 3m12s · 5h 62%"
+chk tick-elapsed-hours "$(FAKE_ET=3600 STATE_NOW=9000 HUBLINE_NOW=9000 FAKE_TICK=1 run)" " tick running · 1h0m0s · 5h 62%"
+case $(FAKE_TICK=1 run) in *" · "[0-9]*[ms]" · 5h"*) echo "FAIL - elapsed without since"; fail=1;; *) echo "ok - no since, no elapsed";; esac
+# state.sh tick.since: ps stub -> now - etimes; no pid -> tick null
+S="$(cd "$(dirname "$H")" && pwd)/state.sh"
+v=$(FAKE_ET=192 STATE_NOW=5000 FAKE_TICK=1 PATH="$T/bin:$PATH" bash "$S" | jq -c .tick.since); [ "$v" = 4808 ] && echo "ok - state tick.since" || { echo "FAIL - state since $v"; fail=1; }
+v=$(FAKE_TICK=1 PATH="$T/bin:$PATH" bash "$S" | jq -c .tick.since); [ "$v" = null ] && echo "ok - state since null w/o ps" || { echo "FAIL - state since $v"; fail=1; }
+v=$(PATH="$T/bin:$PATH" bash "$S" | jq -c .tick); [ "$v" = null ] && echo "ok - state tick null w/o pid" || { echo "FAIL - state tick $v"; fail=1; }
 fx stop; touch .autopilot/STOP
 chk stopped "$(FAKE_TICK=1 run)" "■ stopped"
 fx idle
@@ -49,7 +68,7 @@ chk stop-file "$(run)" "■ stopped (STOP file: rm .autopilot/STOP)"
 fx deadpid; echo 999999 > .autopilot/loop.pid
 chk dead-pid-no-loop "$(FAKE_TICK=1 run)" "■ no loop: run autopilot"
 fx livepid; echo $$ > .autopilot/loop.pid
-chk live-pid "$(run)" "⏳ tick running"
+chk live-pid "$(run)" " tick running · 5h 62%"
 fx gatedidle; echo '[]' > .autopilot/slots.json; echo $$ > .autopilot/loop.pid
 printf '1. [ ] **#1 — x** (M)\n   a. [ ] **G** (S; sonnet): needs user\n' > todo.md
 echo '12:00 nothing runnable: 1 gated, 0 waiting' > .autopilot/why-idle
@@ -59,15 +78,15 @@ chk idle-approve "$o" "→ /approve"
 chk idle-last-tick "$o" "last tick: nothing runnable: 1 gated"
 fx aliveworking; echo $$ > .autopilot/loop.pid
 printf '[{"id":"1","desc":"coder: x","since":1}]\n' > .autopilot/slots.json
-chk alive-working "$(run)" "⏳ working · 1 agents · coder: x"
+chk alive-working "$(run)" " working · 1 agents · coder: x · 5h 62%"
 fx slotsnotick
 printf '[{"id":"1","desc":"coder: x","since":1}]\n' > .autopilot/slots.json
-chk slots-no-tick "$(run)" "⏳ working · 1 agents · coder: x · 5h 62%"
+chk slots-no-tick "$(run)" " working · 1 agents · coder: x · 5h 62%"
 fx stopnotick; touch .autopilot/STOP
 chk stop-no-tick "$(run)" "■ stopped"
 fx nulldesc
 printf '[{"id":"1","since":1}]\n' > .autopilot/slots.json
-chk null-desc "$(FAKE_TICK=1 run 2>&1)" "⏳ working · 1 agents ·  · 5h 62%"
+chk null-desc "$(FAKE_TICK=1 run 2>&1)" " working · 1 agents ·  · 5h 62%"
 fx staterr; mkdir -p "$T/badbin"; cp "$T/bin/pgrep" "$T/badbin/"
 printf '#!/bin/sh\necho boom >&2; exit 1\n' > "$T/badbin/jq"; chmod +x "$T/badbin/jq"
 PATH="$T/badbin:$PATH" bash "$H" >/dev/null 2>&1
