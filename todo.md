@@ -159,6 +159,8 @@
 - [x] **#2c** tick uses picker (uncommitted; autopilot.sh also holds older hub hunks). Reviewer 6, conf 0.4: missing `ONCE=1` fixture test (2 disjoint + 1 clashing → 2 launched; failing step re-planned). Wiring checked by grep (`autopilot.sh:126-128`), `sched.test.sh` 10/10. Approve to commit, or ask for the fixture test first. `/approve` or `[skip]`.
 
 ## Questions
+- No `deploy-preview` script (no package.json): #14 a shipped to branch only. Add a deploy script, or confirm branch-only is intended?
+- Two items share id `#14` (permission-denial detector, reorder.sh). Rename one?
 
 - Bash is denied for test scripts and compound shell commands in autopilot ticks (`bash test/sched.test.sh`, `sed … | …`, `(…)`). Blocks #2b verify and every step whose Done-when is a test. Approve running `bash claude-workflow/skills/autopilot/test/*.sh` and `bash -n` for autopilot, or run them manually. Until then no test-gated step runs.
 - #5a hubline: spec says `● idle · <open> open` when no tick loop, but hubline.test.sh expects `■ stopped` there. Current code: idle only with live tick + 0 open. Pick: (a) keep, (b) idle whenever no STOP and fix the test. Re-review not run after fix (reviewer score 3 pre-fix).
