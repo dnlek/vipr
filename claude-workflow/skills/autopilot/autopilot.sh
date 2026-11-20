@@ -121,19 +121,19 @@ loop() { while [ ! -e .autopilot/STOP ]; do
       --allowedTools "Bash(npm *) Bash(npx *) Bash(git *) Bash(gh *) Bash(grep *) Bash(ls *) Bash(curl *) Bash(wrangler *) Bash(bash *) Bash(jq *) Bash(python3 *) Bash(pytest *)" 2>&1 | tail -5
     ev "release: $k finished (see log.md)"; rm -f ".autopilot/commands/$k.md"
   done
+  [ -s .autopilot/commands/edits.jsonl ] && ev "board: $(bash "$(dirname "$(readlink -f "$0")")/reorder.sh")"
   b5=$u5; b7=$u7
   raw=.autopilot/last-tick.jsonl
   rule "tick $(date +%H:%M)"
   sd=$(dirname "$(readlink -f "$0")")
   pk=$(bash "$sd/state.sh" 2>/dev/null | bash "$sd/sched.sh" 2>/dev/null | paste -sd, -)  # picker chooses the steps (slots, usage cap, Files clashes)
-  [ -n "$pk" ] && ev "picked: $pk"
   claude -p "/autopilot picked: ${pk:-none}" --model "${MODEL:-haiku}" \
     --max-budget-usd "${TICK_BUDGET:-1.5}" \
     --permission-mode acceptEdits \
     --allowedTools "Bash(npm *) Bash(npx *) Bash(git *) Bash(grep *) Bash(ls *) Bash(curl *) Bash(wrangler *) Bash(bash *) Bash(jq *) Bash(python3 *) Bash(pytest *)" \
     --output-format stream-json --verbose 2>&1 | tee "$raw" \
     | tee >(jq -nR --unbuffered -r -f "$(dirname "$(readlink -f "$0")")/slots.jq" | while IFS= read -r l; do printf '%s\n' "$l" > .autopilot/slots.json.tmp && mv .autopilot/slots.json.tmp .autopilot/slots.json; done) \
-    | tee >(if [ -n "${HUB:-}" ]; then jq -nrR --unbuffered -f "$(dirname "$(readlink -f "$0")")/agents.jq" | while read -r l; do ev "$l"; done; else cat >/dev/null; fi) \
+    | tee >(if [ -n "${HUB:-}" ]; then jq -nrR --unbuffered -f "$(dirname "$(readlink -f "$0")")/agents.jq" | while read -r l; do printf '%s\n' "$l"; done; else cat >/dev/null; fi) \
     | jq -rR --unbuffered -f "$(dirname "$(readlink -f "$0")")/progress.jq"
   rc=${PIPESTATUS[0]}
   rm -f .autopilot/FORCE
@@ -149,15 +149,15 @@ loop() { while [ ! -e .autopilot/STOP ]; do
   printf '%s  cost%s  tick 5h +%s%% wk +%s%%  %s│%s  autopilot 5h %s%% wk %s%%  %s│%s  total 5h %s%%/%s wk %s%%/%s\n' "$D" "$Z" "$d5" "$d7" "$D" "$Z" "${s5:-0}" "${s7:-0}" "$D" "$Z" "$u5" "${FIVE_CAP:-80}" "$u7" "${WEEK_CAP:-85}"
   printf '%s %s\n' "$(date -Is)" "$(printf '%s' "$out" | tail -1)" >> .autopilot/runner.log
   last=$(printf '%s' "$out" | tail -1); case "$last" in *WORKED*) col=$G;; *STOP*) col=$R;; *) col=$C;; esac; printf '%s  ▶ %s%s\n' "$col$B" "$last" "$Z"
-  case "$last" in *IDLE*) ;; *) ev "tick: ${last#AUTOPILOT: } (5h ${u5}% wk ${u7}%)";; esac
+  case "$last" in *STOP*|*fail*|*blocked*|*review*) ev "tick: ${last#AUTOPILOT: } (5h ${u5}% wk ${u7}%)";; esac  # routine ticks stay out of the hub (a wake = a model turn)
   if printf '%s' "$out" | grep -qiE 'usage limit|rate limit|limit reached|overloaded'; then sleep "${LIMIT_SLEEP:-1800}"
   elif printf '%s' "$out" | grep -q 'AUTOPILOT: STOP'; then ev "STOP: autopilot stopped"; break
   elif printf '%s' "$out" | grep -q 'AUTOPILOT: WORKED'; then sleep 5
   else  # IDLE: quit (default) | repl (open /approve if gates are waiting, else quit) | wait (sleep IDLE_SLEEP, poll again)
     case "${ON_IDLE:-ask}" in
       wait) if [ -n "${HUB:-}" ]; then  # tell the hub once per distinct gate set, then sleep until WAKE or IDLE_SLEEP
-              g=$(grep -H '^kind:' .autopilot/gates/*.md 2>/dev/null | sed 's#.*/##')
-              [ -n "$g" ] && [ "$g" != "${lastg:-}" ] && ev "gates waiting ($(printf '%s\n' "$g" | wc -l)): $(printf '%s' "$g" | tr '\n' ';') -> run /design for kind design, else /approve, with the user"
+              g=$(grep -H '^kind:' .autopilot/gates/*.md 2>/dev/null | sed 's#.*/##' | awk -F: 'NR==FNR{sub(/\.md$/,"");l[$0]=1;next} {n=$1;sub(/\.md$/,"",n)} !(n in l)' "$( [ -f .autopilot/gates.later ] && echo .autopilot/gates.later || echo /dev/null )" -)
+              [ -n "$g" ] && [ "$g" != "${lastg:-}" ] && ev "gates waiting ($(printf '%s\n' "$g" | wc -l)): $(printf '%s' "$g" | tr '\n' ';') -> /approve now for non-design, ask /design (Design now / Later) for kind design"
               lastg=$g; wake_sleep "${IDLE_SLEEP:-900}"
             else sleep "${IDLE_SLEEP:-3600}"; fi ;;
       ask) if grep -qs '^kind: *design' .autopilot/gates/*.md 2>/dev/null; then say "${Y}● design needed${Z}: opening /design ${RC:+on remote control (${RC_NAME})}; exits when done, then ticks resume"; session "/design"
@@ -177,10 +177,10 @@ if [ "$sub" = hub ]; then
   python3 "$(dirname "$(readlink -f "$0")")/ui.py" --dir "$PWD" ${UIPORT:+--port "$UIPORT"} > .autopilot/ui.out 2>&1 & up=$!
   trap 'kill $lp $up 2>/dev/null; pkill -P $lp 2>/dev/null; clear_slots' EXIT
   for _ in 1 2 3 4 5 6 7 8 9 10; do url=$(head -1 .autopilot/ui.out 2>/dev/null); [ -n "$url" ] && break; sleep 0.5; done
-  [ -n "${url:-}" ] && { say "hub: pipeline view $url"; ev "hub: pipeline view $url"; }
+  [ -n "${url:-}" ] && { printf '%s\n' "$url" > .autopilot/ui.url; say "hub: pipeline view $url"; ev "hub: pipeline view $url"; }
   say "hub: ticks run in background (tail -f .autopilot/live.log); events appear in the session ($RC_NAME)"
-  hub_rules="You are the autopilot hub for this project: a chat front-end to a background tick loop. Events arrive from .autopilot/events.log (Monitor). Event: reply with ONE short line, no tool calls; 'gates waiting' → start /design (kind design) or /approve with the user. Messages from the user: (1) QUESTION (status, why, how, what's next, code) → answer directly, read-only (todo.md, .autopilot/, git log, grep/Read); be brief. (2) REQUEST TO DO SOMETHING → never do the work yourself and never edit source: run the /todo skill to plan it into todo.md (ungated unless it truly needs the user), then touch .autopilot/WAKE so the next tick runs it, and reply with the item id + 'queued'. When later events show its tick/agents finishing, say so in one line with the id. Design or open-ended asks → /design. (3) RELEASE words: 'merge' → /merge, 'deploy preview' → /deploy-preview, 'deploy prod/production' → /deploy-prod. Run them only on the user's explicit say-so, never chain or suggest-and-run; each confirms itself, then queues the act for the next tick (autopilot runs it in the background; 'now' runs it inline). Relay the 'release:' event when it lands. (4) If unsure which, ask one short question. Ticks are separate headless processes: never spawn agents for tick work. Keep context small: never Read whole files or dump logs; grep/tail narrow; no recaps."
-  CLAUDE_AUTOCOMPACT_PCT_OVERRIDE="${HUB_COMPACT_PCT:-30}" cl --model "${HUB_MODEL:-sonnet}" --append-system-prompt "$hub_rules" "Load the Monitor tool (ToolSearch select:Monitor) and arm it on: tail -n0 -F .autopilot/events.log (timeout_ms 1800000; re-arm whenever it expires). Then say 'hub ready' with the open-step count (grep -c '\\[ \\]' todo.md)." </dev/tty
+  hub_rules="You are the autopilot hub for this project: a chat front-end to a background tick loop. Events arrive from .autopilot/events.log (Monitor). Routine progress (picks, agents, ticks) lives in the statusline and board: events are only exceptions, so don't narrate progress. Event: reply with ONE short line, no tool calls; 'gates waiting' → run /approve at once for non-design packets; for kind: design ones ask ONE question (Design now / Later) and on Later append the packet name to .autopilot/gates.later; packets listed in .autopilot/gates.later → stay silent. Messages from the user: (1) QUESTION (status, why, how, what's next, code) → answer directly, read-only (todo.md, .autopilot/, git log, grep/Read); be brief. (2) REQUEST TO DO SOMETHING → never do the work yourself and never edit source: run the /todo skill to plan it into todo.md (ungated unless it truly needs the user), then touch .autopilot/WAKE so the next tick runs it, and reply with the item id + 'queued'. When later events show its tick/agents finishing, say so in one line with the id. Design or open-ended asks → /design. (3) RELEASE words: 'merge' → /merge, 'deploy preview' → /deploy-preview, 'deploy prod/production' → /deploy-prod. Run them only on the user's explicit say-so, never chain or suggest-and-run; each confirms itself, then queues the act for the next tick (autopilot runs it in the background; 'now' runs it inline). Relay the 'release:' event when it lands. (4) If unsure which, ask one short question. Ticks are separate headless processes: never spawn agents for tick work. Keep context small: never Read whole files or dump logs; grep/tail narrow; no recaps."
+  CLAUDE_AUTOCOMPACT_PCT_OVERRIDE="${HUB_COMPACT_PCT:-30}" cl --model "${HUB_MODEL:-sonnet}" --settings "{\"statusLine\":{\"type\":\"command\",\"command\":\"bash $(dirname "$(readlink -f "$0")")/hubline.sh\"}}" --append-system-prompt "$hub_rules" "Load the Monitor tool (ToolSearch select:Monitor) and arm it on: tail -n0 -F .autopilot/events.log (timeout_ms 1800000; re-arm whenever it expires). Then say 'hub ready' with the open-step count (grep -c '\\[ \\]' todo.md)." </dev/tty
   exit 0
 fi
 trap clear_slots EXIT
