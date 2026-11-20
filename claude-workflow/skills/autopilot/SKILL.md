@@ -48,6 +48,9 @@ State: `todo.md` + `.autopilot/` (`config.json`, `state.json`, `log.md`, `shots/
 8. Append one line to `.autopilot/log.md`. `PushNotification` only for: new `## Review` item, rollback, STOP-worthy failure.
 9. Last line of output, exactly one of: `AUTOPILOT: WORKED sensor=<name|none>` | `AUTOPILOT: IDLE sensor=<name|none>` | `AUTOPILOT: STOP`. (The `sensor=` tag lets the cost ledger attribute spend.)
 
+## Inbox
+Treat each line under `## Inbox` in todo.md as a `/todo` request (added by `reorder.sh` board notes); remove the line once it is planned.
+
 ## Progress
 Before each numbered step above, print one line ≤100 chars: `<n>/9 <what you're about to do>` (e.g. `4/9 sensor gsc: scanning Search Console`). Autopilot.sh shows these plus every tool call live.
 

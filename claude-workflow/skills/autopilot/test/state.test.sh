@@ -20,9 +20,16 @@ echo '[{"id":"#1 a","desc":"code-writer: x","since":1}]' > .autopilot/slots.json
 touch .autopilot/commands/merge.md .autopilot/gates/g1.md .autopilot/STOP
 printf 'l1\nl2\n' > .autopilot/log.md
 echo '{"five_hour":{"utilization":0.25,"resetsAt":99999999999},"seven_day":{"utilization":0.5,"resetsAt":1}}' > .autopilot/usage.json
+printf '{"ts":"%sT01:00:00Z","id":"#0 z","result":"ok","score":7}\n{"ts":"2000-01-01T00:00:00Z","id":"#0 old","result":"ok","score":1}\n' "$(date -u +%F)" > .autopilot/outcomes.jsonl
 O=$(bash "$S"); echo "$O" | jq -e . >/dev/null
 echo "$O" | jq -e '
- (keys|sort)==(["slots","running","tick","queue","blocked","review","gates","questions","releases","stop","usage","log"]|sort)
+ (.done|map(select(.id=="#1 e" and .name=="Done"))|length)==1
+ and (.done|map(select(.name=="Runnable"))|length)==0
+ and (.done|map(select(.id=="#0 z" and .result=="ok" and .score==7))|length)==1
+ and (.done|map(select(.id=="#0 old"))|length)==0
+ and (.base|test("^[0-9a-f]{12}$"))' >/dev/null
+echo "$O" | jq -e '
+ (keys|sort)==(["slots","running","done","base","tick","queue","blocked","review","gates","questions","releases","stop","usage","log"]|sort)
  and .slots==4 and .running[0].id=="#1 a" and has("tick")
  and .queue==[{"id":"#1 a","name":"Runnable","meta":"S; sonnet"}]
  and (.blocked|map([.id,.why])==[["#1 b","waits on a"],["#1 c","gated (needs approval)"],["#1 d","failed review"]])

@@ -10,7 +10,8 @@ if [ -f todo.md ]; then
 rec=$(awk '
   function flush(  i,n,w,j,why) {
     for (i=1;i<=ns;i++) {
-      if (st[i]=="x"||st[i]=="-") continue
+      if (st[i]=="x") { printf "D\t%s %s\t%s\n", id, let[i], nm[i]; continue }
+      if (st[i]=="-") continue
       why=""
       if (st[i]=="~") why="failed review"
       else {
@@ -32,18 +33,21 @@ rec=$(awk '
   END { flush() }' todo.md)
 q=$(awk '/^## Questions/{f=1;next}/^## /{f=0}f&&/[^ ]/' todo.md | wc -l)
 rv=$(awk '/^## Review/{f=1;next}/^## /{f=0}f&&/^[-0-9*]+[.)]? *\[ \]/' todo.md 2>/dev/null | wc -l)
+base=$(sha1sum todo.md | cut -c1-12)
 fi
+out=$(grep "\"ts\": *\"$(date -u +%F)" $A/outcomes.jsonl 2>/dev/null | jq -c '{id,result,score}' 2>/dev/null)
 g=$(ls $A/gates/*.md 2>/dev/null | wc -l)
 rel=$(for f in $A/commands/*.md; do [ -e "$f" ] && basename "$f" .md; done)
 run='[]'; [ -s $A/slots.json ] && run=$(jq -c . $A/slots.json 2>/dev/null || echo '[]')
 stop=false; [ -e $A/STOP ] && stop=true
-jq -nc --argjson run "$run" --arg pid "$pids" --arg last "$last" --arg rec "$rec" --arg rel "$rel" \
+jq -nc --argjson run "$run" --arg pid "$pids" --arg last "$last" --arg rec "$rec" --arg rel "$rel" --arg base "${base:-}" --arg out "$out" \
   --argjson q "${q:-0}" --argjson rv "${rv:-0}" --argjson g "$g" --argjson stop $stop \
   --argjson u5 "$(pct five_hour)" --argjson u7 "$(pct seven_day)" \
   --argjson c5 "${FIVE_CAP:-80}" --argjson c7 "${WEEK_CAP:-85}" \
   --arg log "$(tail -5 $A/log.md 2>/dev/null)" '
   ($rec|split("\n")|map(select(length>0)|split("\t"))) as $r |
-  {slots:4, running:$run,
+  {slots:4, running:$run, base:$base,
+   done:(([$r[]|select(.[0]=="D")|{id:.[1],name:.[2]}]|.[-20:]) + ($out|split("\n")|map(select(length>0)|fromjson))),
    tick:(if $pid=="" then null else {pid:($pid|tonumber), last:$last} end),
    queue:[$r[]|select(.[0]=="Q")|{id:.[1],name:.[2],meta:.[3]}],
    blocked:[$r[]|select(.[0]=="B")|{id:.[1],name:.[2],why:.[3]}],

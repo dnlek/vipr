@@ -39,4 +39,13 @@ chk "slots-running limit" "$(RUN=$R pick '#1 b' '#1 e')" '#1 b'
 R='[{"id":"t1","desc":"code-writer: #1 a work"}]'
 chk "overlap with running" "$(RUN=$R pick '#1 c' '#1 e')" '#1 e'
 chk "no Files blocked by running" "$(RUN=$R pick '#1 d' '#1 e')" '#1 e'
+# starved.sh: 4 slots, 1 picked, blocked = 2 gated (#1 g2 unlocks 2) + 1 failed review
+sv() { jq -nc --argjson r "${RUN:-[]}" '{slots:4,running:$r,usage:{five:{pct:1,cap:80},week:{pct:1,cap:85}},
+  queue:[{id:"#1 d",name:"n",meta:"S"}],
+  blocked:[{id:"#1 g1",name:"G1",why:"gated (needs approval)"},{id:"#1 g2",name:"G2",why:"gated (needs approval)"},
+    {id:"#1 f",name:"F",why:"failed review"},{id:"#1 x",name:"X",why:"waits on g2"},{id:"#1 y",name:"Y",why:"waits on g2"}]}' \
+  | bash "$D/starved.sh" | paste -sd, -; }
+chk "starved: 3 cands, unlocker first" "$(sv)" '#1 g2|G2|approve|unlocks 2,#1 g1|G1|approve|unlocks 0,#1 f|F|retry|unlocks 0'
+R='[{"id":"t1","desc":"x"},{"id":"t2","desc":"x"},{"id":"t3","desc":"x"},{"id":"t4","desc":"x"}]'
+chk "starved: 0 free -> empty" "$(RUN=$R sv)" ''
 exit $fail
