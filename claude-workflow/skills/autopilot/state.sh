@@ -39,19 +39,23 @@ out=$(grep "\"ts\": *\"$(date -u +%F)" $A/outcomes.jsonl 2>/dev/null | jq -c '{i
 g=$(ls $A/gates/*.md 2>/dev/null | wc -l)
 rel=$(for f in $A/commands/*.md; do [ -e "$f" ] && basename "$f" .md; done)
 run='[]'; [ -s $A/slots.json ] && run=$(jq -c . $A/slots.json 2>/dev/null || echo '[]')
+pk='[]'; [ -s $A/picked.json ] && pk=$(jq -c . $A/picked.json 2>/dev/null || echo '[]')
 stop=false; [ -e $A/STOP ] && stop=true
 et=""; [ -n "$pids" ] && et=$(ps -o etimes= -p "$pids" 2>/dev/null | tr -d ' ')
-jq -nc --argjson run "$run" --arg pid "$pids" --arg et "$et" --argjson now "${STATE_NOW:-$(date +%s)}" --arg last "$last" --arg rec "$rec" --arg rel "$rel" --arg base "${base:-}" --arg out "$out" \
+jq -nc --argjson run "$run" --argjson pk "$pk" --arg pid "$pids" --arg et "$et" --argjson now "${STATE_NOW:-$(date +%s)}" --arg last "$last" --arg rec "$rec" --arg rel "$rel" --arg base "${base:-}" --arg out "$out" \
   --argjson q "${q:-0}" --argjson rv "${rv:-0}" --argjson g "$g" --argjson stop $stop \
   --argjson u5 "$(pct five_hour)" --argjson u7 "$(pct seven_day)" \
   --argjson c5 "${FIVE_CAP:-80}" --argjson c7 "${WEEK_CAP:-85}" \
   --arg log "$(tail -5 $A/log.md 2>/dev/null)" '
+  def cl: gsub("\\s*\\(approved[^)]*\\)";"") | sub("^\\(S;[^)]*\\)\\s*";"");
+  (if $pid=="" then [] else $pk end) as $pk |
   ($rec|split("\n")|map(select(length>0)|split("\t"))) as $r |
   {slots:4, running:$run, base:$base,
    done:(([$r[]|select(.[0]=="D")|{id:.[1],name:.[2]}]|.[-20:]) + ($out|split("\n")|map(select(length>0)|fromjson))),
    tick:(if $pid=="" then null else {pid:($pid|tonumber), last:$last, since:(if $et=="" then null else $now - ($et|tonumber) end)} end),
-   queue:[$r[]|select(.[0]=="Q")|{id:.[1],name:.[2],meta:.[3]}],
-   blocked:[$r[]|select(.[0]=="B")|{id:.[1],name:.[2],why:.[3]}],
+   picked:$pk,
+   queue:[$r[]|select(.[0]=="Q" and ([.[1]]|inside($pk|map(.id))|not))|{id:.[1],name:(.[2]|cl),meta:.[3]}],
+   blocked:[$r[]|select(.[0]=="B")|{id:.[1],name:(.[2]|cl),why:.[3]}],
    review:$rv, gates:$g, questions:$q, releases:($rel|split("\n")|map(select(length>0))),
    stop:$stop, usage:{five:{pct:$u5,cap:$c5},week:{pct:$u7,cap:$c7}},
    log:($log|split("\n")|map(select(length>0)))}'

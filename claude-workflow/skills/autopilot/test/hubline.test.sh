@@ -113,4 +113,17 @@ echo http://127.0.0.1:8123 > .autopilot/ui.url
 o=$(PATH="$T/bin:$PATH" FAKE_TICK=1 bash "$H")
 chk blk-link "$o" $'\e]8;;http://127.0.0.1:8123#blocked\e\\⛔ 5 blocked'
 chk queue-link "$o" $'\e]8;;http://127.0.0.1:8123#queue'
+# picked.json + empty slots -> lanes with id/name/age, not in queue; no file -> unchanged
+fx pk; echo '[]' > .autopilot/slots.json
+printf '1. [ ] **#1 — x** (M)\n' > todo.md
+printf '   a. [ ] **Merge origin/main** (approved 2026-11-19) (S; sonnet): x\n   b. [ ] **Second** (S; sonnet): x\n   c. [ ] **Third** (S; sonnet): x\n' >> todo.md
+o0=$(FAKE_TICK=1 run)
+printf '[{"id":"#1 a","name":"Merge origin/main","since":%s},{"id":"#1 b","name":"Second","since":%s}]\n' "$(( 5000 - 240 ))" 5000 > .autopilot/picked.json
+o=$(HUBLINE_NOW=5000 FAKE_TICK=1 run)
+chk picked-lane1 "$o" "│ #1 a Merge origin/main · 4m0s"
+chk picked-lane2 "$o" "│ #1 b Second · 0s"
+n=$(grep -c '^│ ·$' <<<"$o"); [ "$n" = 2 ] && echo "ok - picked 2 placeholders" || { echo "FAIL - picked placeholders $n"; fail=1; }
+case "$o" in *'"Second"'*|*'#1 a "'*) echo "FAIL - picked still queued"; fail=1;; *) echo "ok - picked not in queue";; esac
+case "$o" in *"(approved"*) echo "FAIL - approved leaked"; fail=1;; *) echo "ok - no (approved";; esac
+rm .autopilot/picked.json; [ "$(FAKE_TICK=1 run | grep -c '^│ ·$')" = 4 ] && echo "ok - no picked file: 4 placeholders" || { echo "FAIL - no picked"; fail=1; }
 exit $fail

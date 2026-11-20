@@ -24,6 +24,7 @@ x=""; [ "${ok:-0}" -gt 0 ] && x="✓$ok"; [ -n "$nx" ] && x="${x:+$x }⏭$nx"; x
 lanes() {
   jq -r --argjson now "$now" "$FMT"'
     (.slots // 4) as $k | (.running // []) as $r
+    | (if ($r|length) == 0 then [(.picked // [])[] | .desc = "\(.id) \(.name // "")"] else $r end) as $r
     | range(0; $k) as $i
     | if $r[$i] then "│ \($r[$i].desc // "" | .[0:40]) · \(($now - ($r[$i].since // $now)) | fmt)" else "│ ·" end' <<<"$s"
   jq -r '(.queue // []) as $q | (.blocked // []) as $b
@@ -47,8 +48,9 @@ if [ "$n" -gt 0 ]; then
   paint y "$sp working · $n agents · $d$el · $u$x"
   lanes; hint
 elif [ "$alive" = 1 ]; then
-  qn=$(jq '(.queue // [])|length' <<<"$s")
-  if [ "${qn:-0}" -gt 0 ]; then paint y "$sp tick running$el · $u"; lanes; hint
+  qn=$(jq '(.queue // [])+(.picked // [])|length' <<<"$s")
+  if [ "${qn:-0}" -gt 0 ]; then
+    la=$(jq -r '.tick.last // empty | .[0:40]' <<<"$s"); paint y "$sp tick running$el${la:+ · $la} · $u"; lanes; hint
   else
     # top blocked reason (most common why) + fix; last tick denial from why-idle
     r=$(jq -r '[(.blocked // [])[].why] | if length==0 then empty else group_by(.) | max_by(length) | .[0] end' <<<"$s")
