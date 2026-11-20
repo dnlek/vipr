@@ -31,9 +31,12 @@ END {
   }
   for (b=1;b<=nb;b++) { if (k[b]==id) a=b; if (k[b]==before) t=b }
   if (!a) die("id not found")
-  if (!t) die(stale ? "stale base: before target gone" : "before not found")
-  m=0; for (b=1;b<=nb;b++) { if (b==a) continue; if (b==t) p[++m]=a; p[++m]=b }
-  if (a==t) { m=0; for (b=1;b<=nb;b++) p[++m]=b }
+  if (before=="") { m=0; for (b=1;b<=nb;b++) if (b!=a) p[++m]=b; p[++m]=a }
+  else {
+    if (!t) die(stale ? "stale base: before target gone" : "before not found")
+    m=0; for (b=1;b<=nb;b++) { if (b==a) continue; if (b==t) p[++m]=a; p[++m]=b }
+    if (a==t) { m=0; for (b=1;b<=nb;b++) p[++m]=b }
+  }
   for (b=1;b<=nb;b++) pos[s[b]]=b
   c=0
   for (i=1;i<=n;i++) {
@@ -96,10 +99,10 @@ while IFS= read -r raw || [ -n "$raw" ]; do
       move)
         stale=0
         if [ -n "$base" ] && [ "$base" != "$(sha1sum todo.md | cut -c1-12)" ]; then stale=1; fi
-        if [[ $id =~ ^#([0-9]+)$ && $before =~ ^#[0-9]+$ ]]; then
+        if [[ $id =~ ^#([0-9]+)$ && ( -z $before || $before =~ ^#[0-9]+$ ) ]]; then
           mode=item; num=""
-        elif [[ $id =~ ^#([0-9]+)([a-z])$ && $before =~ ^#([0-9]+)([a-z])$ ]]; then
-          n1=${id#\#}; n1=${n1%?}; n2=${before#\#}; n2=${n2%?}
+        elif [[ $id =~ ^#([0-9]+)([a-z])$ && ( -z $before || $before =~ ^#([0-9]+)([a-z])$ ) ]]; then
+          n1=${id#\#}; n1=${n1%?}; n2=$n1; [ -n "$before" ] && { n2=${before#\#}; n2=${n2%?}; }
           if [ "$n1" != "$n2" ]; then why="cross-item step move"; fi
           mode=step; num=$n1; id=${id: -1}; before=${before: -1}
         else why="bad id/before"; fi

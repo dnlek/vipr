@@ -53,4 +53,30 @@ want="applied|,applied|,applied|,applied|,applied|,rejected|unknown op,rejected|
 jq -e 'all(.[]; (.ts|length)>0)' -s $R >/dev/null && ok "ts present" || bad "ts" ""
 [ ! -s .autopilot/commands/edits.jsonl ] && ok "edits truncated" || bad "truncate" ""
 out=$(bash "$D/reorder.sh"); [ "$out" = "0 applied, 0 rejected" ] && ok "empty run" || bad "empty" "$out"
+
+# move-to-end: empty/missing before appends last, renumbers
+cat >todo.md <<'EOT'
+# todo
+
+## Plan
+
+1. [ ] **#1 — A** (S).
+   a. [ ] **One** (S).
+   b. [ ] **Two** (S).
+
+2. [ ] **#8 — B** (S).
+
+3. [ ] **#9 — C** (S).
+
+## Review
+EOT
+rm -f .autopilot/edits-result.jsonl
+cat >.autopilot/commands/edits.jsonl <<'EOT'
+{"op":"move","id":"#8","before":""}
+{"op":"move","id":"#1a"}
+EOT
+out=$(bash "$D/reorder.sh")
+[ "$out" = "2 applied, 0 rejected" ] && ok "move-to-end applied" || bad "move-to-end" "$out"
+exp=$(printf '%s\n' '# todo' '' '## Plan' '' '1. [ ] **#1 — A** (S).' '   b. [ ] **Two** (S).' '   a. [ ] **One** (S).' '' '2. [ ] **#9 — C** (S).' '' '3. [ ] **#8 — B** (S).' '' '## Review')
+[ "$(cat todo.md)" = "$exp" ] && ok "move-to-end order+renumber" || { bad "move-to-end result" ""; diff <(echo "$exp") todo.md; }
 exit $fail

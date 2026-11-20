@@ -146,6 +146,14 @@
       Test: per skill's mod test. Done when: panel shows the four lists in the hub session.
       Blocked (2026-11-19, 2nd attempt): still nothing written. Bash and Read of `~/.claude/` denied, so the `plugin-authoring` skill could not be loaded and its file layout is unknown; not guessed. Earlier: mod hot-reload off (nobody could be asked) so mods under `~/.claude/dev-mods/<session>/` never load here; Bash denied, so no `claude plugin validate`/`tsc`/`claude plugin test`. Unblock: start the hub with `--plugin-dir <mod folder>` and allow Bash for the mod checks, then `/next #11 j`.
 
+14. [ ] **#14 — reorder.sh: move-to-end, note escapes, dead branch** (S; 2026-11-19; Daniel). Code sensor findings on `reorder.sh` (src:code). Steps in order:
+   a. [x] **Move-to-end edit accepted** (S; sonnet; done 2026-11-19; reproduced then fixed; reorder.test.sh no FAIL; reviewer 8/10 conf 0.6. Left: no reject test for unknown step id `#9a`; step letters not relabelled after move, by design): `reorder.sh:99` rejects `before=""` (move to end) because `reorder.sh:107` id regex fails; MOVE awk has no append-to-end branch. Reproduce/confirm first; stop and report if not reproducible. Fix: treat empty `before` as end-of-list, add end branch to MOVE awk, add test to `reorder.test.sh`. src:code fp:reorder-move-to-end-rejected conf:0.7. Files: `claude-workflow/skills/autopilot/reorder.sh`, `claude-workflow/skills/autopilot/test/reorder.test.sh`.
+      Test: reorder.test.sh: move `#8` with `before` empty → moved to end, renumbered. Done when: pass.
+   b. [ ] **Note text keeps backslashes** (S; sonnet): `reorder.sh:120` passes note via `awk -v`, which expands `\n`/`\t`/`\\`. Reproduce/confirm first; stop and report if not reproducible. Fix: pass via `ENVIRON` or temp file. src:code fp:reorder-note-awk-v-escapes conf:0.6. Files: `claude-workflow/skills/autopilot/reorder.sh`.
+      Test: note `a\nb\\c` appears literally in todo.md under `## Inbox`. Done when: pass.
+   c. [ ] **Remove identical if/else in reorder.sh** (S; haiku): `reorder.sh:107` both arms are `ids=$id; bf=$before`; collapse to one assignment. src:code fp:reorder-identical-if-arms conf:0.9. Files: `claude-workflow/skills/autopilot/reorder.sh`.
+      Test: `bash -n reorder.sh` + reorder.test.sh pass. Done when: pass.
+
 ## Review
 
 - [x] **#2c** tick uses picker (uncommitted; autopilot.sh also holds older hub hunks). Reviewer 6, conf 0.4: missing `ONCE=1` fixture test (2 disjoint + 1 clashing → 2 launched; failing step re-planned). Wiring checked by grep (`autopilot.sh:126-128`), `sched.test.sh` 10/10. Approve to commit, or ask for the fixture test first. `/approve` or `[skip]`.
