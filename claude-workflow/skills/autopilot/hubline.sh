@@ -6,10 +6,13 @@ D="$(cd "$(dirname "$0")" && pwd)"
 . "$D/paint.sh"; COLOR=1
 mkdir -p .autopilot
 s=$(bash "$D/state.sh" 2>>.autopilot/hubline.err) || s='{}'
-[ -e .autopilot/STOP ] && { paint r '■ stopped'; exit 0; }
+[ -e .autopilot/STOP ] && { paint r '■ stopped (STOP file: rm .autopilot/STOP)'; exit 0; }
 u=$(jq -r '"5h \(.usage.five.pct // 0 | floor)%"' <<<"$s")
 n=$(jq '.running|length' <<<"$s")
-tick=$(jq '.tick!=null' <<<"$s")
+# loop alive: loop.pid pid alive (kill -0); no pid file → pgrep fallback
+alive=0
+if [ -s .autopilot/loop.pid ]; then kill -0 "$(cat .autopilot/loop.pid)" 2>/dev/null && alive=1
+elif pgrep -f '[a]utopilot' >/dev/null 2>&1; then alive=1; fi
 # x: "✓<done today> ⏭<next id>", each part omitted when empty; done today = outcome rows (state.sh appends them to .done)
 ok=$(jq '[.done[]?|select(.result!=null)]|length' <<<"$s")
 nx=$(jq -r '.queue[0].id // empty' <<<"$s")
@@ -37,10 +40,22 @@ if [ "$n" -gt 0 ]; then
   d=$(jq -r '.running[0].desc // "" | .[0:30]' <<<"$s")
   paint y "⏳ working · $n agents · $d · $u$x"
   lanes; hint
-elif [ "$tick" = true ]; then
-  open=$(grep -cE '^[[:space:]]*([0-9]+|[a-z])\. \[ \]' todo.md 2>/dev/null)
-  if [ "${open:-0}" -gt 0 ]; then paint y "⏳ tick running · $u"; lanes; hint
-  else paint g "● idle · 0 open · $u$x"; hint; fi
+elif [ "$alive" = 1 ]; then
+  qn=$(jq '(.queue // [])|length' <<<"$s")
+  if [ "${qn:-0}" -gt 0 ]; then paint y "⏳ tick running · $u"; lanes; hint
+  else
+    # top blocked reason (most common why) + fix; last tick denial from why-idle
+    r=$(jq -r '[(.blocked // [])[].why] | if length==0 then empty else group_by(.) | max_by(length) | .[0] end' <<<"$s")
+    w=$(cut -d' ' -f2- .autopilot/why-idle 2>/dev/null | head -1)
+    r="${r:-$w}"
+    if [ -z "$r" ]; then paint g "● idle · 0 open · $u$x"
+    else
+      case $r in gated*) f="/approve";; *) f="/unblock";; esac
+      [ -z "$(jq -r '(.blocked // [])[0].why // empty' <<<"$s")" ] && f=""
+      paint g "● idle · nothing runnable: $r${f:+ → $f}${w:+ · last tick: $w}"
+    fi
+    hint
+  fi
 else
-  paint r '■ stopped'
+  paint r '■ no loop: run autopilot'
 fi

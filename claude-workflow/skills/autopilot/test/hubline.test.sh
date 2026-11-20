@@ -5,7 +5,7 @@ H="$(cd "$(dirname "$0")/.." && pwd)/hubline.sh"
 fail=0
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin"
-printf '#!/bin/sh\n[ -n "${FAKE_TICK:-}" ] && echo 123\nexit 0\n' > "$T/bin/pgrep"; chmod +x "$T/bin/pgrep"
+printf '#!/bin/sh\n[ -n "${FAKE_TICK:-}" ] && { echo 123; exit 0; }\nexit 1\n' > "$T/bin/pgrep"; chmod +x "$T/bin/pgrep"
 # fx <name>: fresh project with 2 open steps + usage 62%
 fx() {
   local d="$T/$1"; mkdir -p "$d/.autopilot"; cd "$d" || exit 1
@@ -43,7 +43,23 @@ chk tick "$(FAKE_TICK=1 run)" "⏳ tick running · 5h 62%"
 fx stop; touch .autopilot/STOP
 chk stopped "$(FAKE_TICK=1 run)" "■ stopped"
 fx idle
-chk no-tick-stopped "$(run)" "■ stopped"
+chk no-loop "$(run)" "■ no loop: run autopilot"
+fx stopfile; touch .autopilot/STOP
+chk stop-file "$(run)" "■ stopped (STOP file: rm .autopilot/STOP)"
+fx deadpid; echo 999999 > .autopilot/loop.pid
+chk dead-pid-no-loop "$(FAKE_TICK=1 run)" "■ no loop: run autopilot"
+fx livepid; echo $$ > .autopilot/loop.pid
+chk live-pid "$(run)" "⏳ tick running"
+fx gatedidle; echo '[]' > .autopilot/slots.json; echo $$ > .autopilot/loop.pid
+printf '1. [ ] **#1 — x** (M)\n   a. [ ] **G** (S; sonnet): needs user\n' > todo.md
+echo '12:00 nothing runnable: 1 gated, 0 waiting' > .autopilot/why-idle
+o=$(run)
+chk idle-nothing-runnable "$o" "● idle · nothing runnable: gated"
+chk idle-approve "$o" "→ /approve"
+chk idle-last-tick "$o" "last tick: nothing runnable: 1 gated"
+fx aliveworking; echo $$ > .autopilot/loop.pid
+printf '[{"id":"1","desc":"coder: x","since":1}]\n' > .autopilot/slots.json
+chk alive-working "$(run)" "⏳ working · 1 agents · coder: x"
 fx slotsnotick
 printf '[{"id":"1","desc":"coder: x","since":1}]\n' > .autopilot/slots.json
 chk slots-no-tick "$(run)" "⏳ working · 1 agents · coder: x · 5h 62%"
