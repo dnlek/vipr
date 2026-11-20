@@ -38,8 +38,8 @@ class TestLoadConfigFile(unittest.TestCase):
 
     def test_user_then_repo_merge(self):
         home = self.home
-        (self.home / ".vipr").mkdir(parents=True)
-        (self.home / ".vipr" / "config.toml").write_text(
+        (self.home / ".config" / "vipr").mkdir(parents=True)
+        (self.home / ".config" / "vipr" / "config.toml").write_text(
             textwrap.dedent(
                 """
                 [models]
@@ -79,8 +79,8 @@ class TestLoadConfigFile(unittest.TestCase):
 
     def test_user_only_no_repo(self):
         home = self.home
-        (self.home / ".vipr").mkdir(parents=True)
-        (self.home / ".vipr" / "config.toml").write_text(
+        (self.home / ".config" / "vipr").mkdir(parents=True)
+        (self.home / ".config" / "vipr" / "config.toml").write_text(
             "[models]\nplan = \"solo\"\n",
             encoding="utf-8",
         )
