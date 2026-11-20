@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -u
 usage() { cat <<'EOF'
-Usage: autopilot [init|status|tasks|state|ui|migrate|chat|hub] [options] [project-dir]   (dir defaults to CWD)
+Usage: autopilot [hub|loop|init|status|tasks|state|ui|migrate|chat] [options] [project-dir]   (dir defaults to CWD)
 
   init                  create .autopilot/ with defaults
   status                print open steps, gates, usage
@@ -9,13 +9,13 @@ Usage: autopilot [init|status|tasks|state|ui|migrate|chat|hub] [options] [projec
   state                 print raw pipeline state JSON
   ui [--port N]         serve the live pipeline view over http (prints URL with key; default port 8787)
   migrate [--create [--yes]|--rewrite [--apply]]  dry run: map todo.md #ids to issues, flag collisions; --create makes one issue per open item (label todo) + idmap; --rewrite renumbers ids in todo.md/.autopilot (dry unless --apply)
-  hub                   always-on remote-control session + background tick loop: events stream into it, type there (phone ok) to /todo, /design, /approve; exit it to stop [HUB_MODEL=sonnet] [HUB_COMPACT_PCT=30]
+  hub (default)         always-on remote-control session + background tick loop: events stream into it, type there (phone ok) to /todo, /design, /approve; exit it to stop [HUB_MODEL=sonnet] [HUB_COMPACT_PCT=30]
   chat                  open a session any time (remote-control, phone-reachable): /todo to add work, /design to design
-  (none)                run the tick loop. Stop: touch .autopilot/STOP
+  loop                  plain tick loop, no session. Stop: touch .autopilot/STOP
                         Run one tick past a usage cap: touch .autopilot/FORCE (or /tick force)
 
 Options (each overrides the env var in brackets):
-  --branch daily|current  daily: autopilot/<date> (default); current: stay on checked-out branch, never main/master [BRANCH]
+  --branch current|daily  current: work on the checked-out branch, main included (default); daily: switch to autopilot/<date> [BRANCH]
   --on-idle quit|repl|ask|wait  when nothing to do: quit; repl opens /approve if gates wait, then exits; ask (default) opens /approve in a remote-control session (phone-reachable), then resumes ticking after you exit it; wait polls again [ON_IDLE]
   --once                  single tick [ONCE=1]
   --rc[=NAME]             start interactive sessions (hub, chat, ask/repl) with remote control, phone-reachable; NAME defaults to autopilot-<dir> [RC=1|NAME]
@@ -34,6 +34,7 @@ while [ $# -gt 0 ]; do
   case $1 in
     -h|--help) usage; exit 0;;
     init|status|tasks|state|ui|migrate|chat|hub) sub=$1;;
+    loop) PLAIN=1;;
     --watch) WATCH=1;;
     --port) [ $# -ge 2 ] || { echo "--port needs a value" >&2; exit 2; }; UIPORT=$2; shift;;
     --once) ONCE=1;;
@@ -52,6 +53,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 cd "$dir" || exit 1
+[ -z "$sub" ] && [ -z "${PLAIN:-}" ] && sub=hub
 if [ -t 1 ]; then B=$'\e[1m'; D=$'\e[2m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; C=$'\e[36m'; Z=$'\e[0m'; else B= D= G= Y= R= C= Z=; fi
 say() { printf '%s%s%s %s\n' "$D" "$(date +%H:%M:%S)" "$Z" "$*"; }   # timestamped line
 rule() { printf '%s── %s ─────────────────────────────%s\n' "$D" "$*" "$Z"; }
@@ -103,9 +105,9 @@ loop() { while [ ! -e .autopilot/STOP ]; do
       force_sleep "$(reset_in $1)"; continue 2
     fi
   done
-  if [ "${BRANCH:-daily}" = current ]; then  # stay on the current branch (never main/master)
+  if [ "${BRANCH:-current}" = current ]; then  # work on the checked-out branch (main ok; detached HEAD refused)
     cur=$(git branch --show-current)
-    case "$cur" in main|master|"") echo "refusing: BRANCH=current on '$cur'"; exit 1;; esac
+    [ -n "$cur" ] || { echo "refusing: detached HEAD"; exit 1; }
     echo "$cur" > .autopilot/branch
   else
     rm -f .autopilot/branch
