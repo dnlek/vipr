@@ -32,7 +32,7 @@ o=$(FAKE_TICK=1 run)
 n=$(grep -c '^│' <<<"$o"); [ "$n" = 4 ] && echo "ok - 4 lanes" || { echo "FAIL - lanes $n"; fail=1; }
 n=$(grep -c '^│ ·$' <<<"$o"); [ "$n" = 2 ] && echo "ok - 2 empty" || { echo "FAIL - empty $n"; fail=1; }
 chk lane-desc "$o" "│ code-writer: one · 2m"
-chk queue-line "$o" "⏭ queue 5: #1 a, #1 b, #1 c +2"
+chk queue-line "$o" '⏭ next: #1 a "Sa" (S; sonnet) · #1 b "Sb" (S; sonnet) · +3 more'
 case "$o" in *⛔*) echo "FAIL - no blocked line expected"; fail=1;; *) echo "ok - no blocked";; esac
 fx idle1; echo '[]' > .autopilot/slots.json; printf '1. [x] **#1 — x** (M)\n' > todo.md
 n=$(FAKE_TICK=1 run | wc -l); [ "$n" = 2 ] && echo "ok - idle 2 lines (status + hint)" || { echo "FAIL - idle lines $n"; fail=1; }
@@ -61,4 +61,21 @@ o=$(FAKE_TICK=1 run); case "$o" in *$'\e]8;;'*) echo "FAIL - link without ui.url
 chk hint "$o" "stop: touch .autopilot/STOP · wake: touch .autopilot/WAKE · force: touch .autopilot/FORCE · queue: click ⏭"
 echo http://127.0.0.1:8123 > .autopilot/ui.url
 o=$(FAKE_TICK=1 run); chk osc8 "$o" $'\e]8;;http://127.0.0.1:8123'
+# blocked breakdown: 4 queued, 3 gated + 1 waits + 1 failed review
+fx blk; echo '[]' > .autopilot/slots.json
+{ printf '1. [ ] **#1 — x** (M)\n'
+  for k in a b c d; do printf '   %s. [ ] **Q%s** (S; sonnet): x\n' "$k" "$k"; done
+  printf '   e. [ ] **W** (S; sonnet; needs a): x\n'
+  for k in f g h; do printf '   %s. [ ] **G%s** (S; sonnet): needs user\n' "$k" "$k"; done
+  printf '   i. [~] **R** (S; sonnet): x\n'; } > todo.md
+o=$(FAKE_TICK=1 run)
+chk blk-reasons "$o" "⛔ 5 blocked: 1 failed review · 3 gated (needs approval) · 1 waits on a"
+chk blk-approve "$o" "→ /approve"
+chk blk-unblock "$o" "/unblock"
+chk queue-more "$o" "+2 more"
+o=$(FAKE_TICK=1 run); case "$o" in *$'\e]8;;'*) echo "FAIL - blocked link without ui.url"; fail=1;; *) echo "ok - blocked no ui.url, no link";; esac
+echo http://127.0.0.1:8123 > .autopilot/ui.url
+o=$(PATH="$T/bin:$PATH" FAKE_TICK=1 bash "$H")
+chk blk-link "$o" $'\e]8;;http://127.0.0.1:8123#blocked\e\\⛔ 5 blocked'
+chk queue-link "$o" $'\e]8;;http://127.0.0.1:8123#queue'
 exit $fail

@@ -20,15 +20,18 @@ lanes() {
     (.slots // 4) as $k | (.running // []) as $r
     | range(0; $k) as $i
     | if $r[$i] then "│ \($r[$i].desc // "" | .[0:40]) · \((($now - ($r[$i].since // $now)) / 60 | floor))m" else "│ ·" end' <<<"$s"
-  jq -r '(.queue // []) as $q | ((.blocked // []) | length) as $b
-    | (if ($q|length) > 0 then "⏭ queue \($q|length): \([$q[0:3][].id]|join(", "))\(if ($q|length) > 3 then " +\(($q|length) - 3)" else "" end)" else empty end),
-      (if $b > 0 then "⛔ \($b) blocked/gated" else empty end)' <<<"$s" | while IFS= read -r l; do
-    case $l in "⏭ queue"*) link "$l";; *) printf '%s\n' "$l";; esac
+  jq -r '(.queue // []) as $q | (.blocked // []) as $b
+    | (if ($q|length) > 0 then "⏭ next: \([$q[0:2][] | "\(.id) \"\(.name // "" | .[0:24])\"\(if (.meta // "?") != "?" then " \u001b[2m(\(.meta))\u001b[0m" else "" end)"] | join(" · "))\(if ($q|length) > 2 then " · +\(($q|length) - 2) more" else "" end)" else empty end),
+      (if ($b|length) > 0 then
+        ([$b[].why] | group_by(.) | map("\(length) \(.[0])") | join(" · ")) as $r
+        | ([$b[].why | if startswith("gated") then "/approve" else "/unblock" end] | unique | join(" · ")) as $h
+        | "⛔ \($b|length) blocked: \($r) → \($h)" else empty end)' <<<"$s" | while IFS= read -r l; do
+    case $l in "⏭ next:"*) link "$l" queue;; "⛔"*) link "$l" blocked;; *) printf '%s\n' "$l";; esac
   done
 }
 # link <text>: OSC 8 hyperlink to the hub UI (.autopilot/ui.url, written by autopilot.sh hub); no file → plain text
 url=$(head -1 .autopilot/ui.url 2>/dev/null)
-link() { if [ -n "$url" ]; then printf '\033]8;;%s\033\\%s\033]8;;\033\\\n' "$url" "$1"; else printf '%s\n' "$1"; fi; }
+link() { if [ -n "$url" ]; then printf '\033]8;;%s\033\\%s\033]8;;\033\\\n' "$url${2:+#$2}" "$1"; else printf '%s\n' "$1"; fi; }
 hint() { paint d "stop: touch .autopilot/STOP · wake: touch .autopilot/WAKE · force: touch .autopilot/FORCE · queue: click $(link '⏭' | tr -d '\n')"; }
 if [ "$n" -gt 0 ]; then
   d=$(jq -r '.running[0].desc // "" | .[0:30]' <<<"$s")

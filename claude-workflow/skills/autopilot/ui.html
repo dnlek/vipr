@@ -25,6 +25,8 @@ h2{font-size:12px;text-transform:uppercase;color:var(--mut);margin:14px 0 4px}
  <section><h2>Next <span id="n-next"></span></h2><div id="c-next"></div></section>
  <section><h2>Blocked <span id="n-blk"></span></h2><div id="c-blk"></div></section>
 </div>
+<section id="queue"><h2>Queue</h2><div id="q-list"></div></section>
+<section id="blocked"><h2>Blocked</h2><div id="b-list"></div></section>
 <div id="app">loading…</div>
 <script>
 let S={},drag=null;
@@ -69,6 +71,9 @@ function render(s){
  set("run",(s.running||[]).length,cards(s.running,"run",c=>age(c.since)));
  set("next",(s.queue||[]).length,cards(s.queue,"next",c=>c.meta));
  set("blk",(s.blocked||[]).length,cards(s.blocked,"blk",c=>c.why));
+ const fix=w=>/^gated/.test(w)?"/approve":"/unblock";
+ document.getElementById("q-list").innerHTML=(s.queue||[]).map(c=>`<div class="row">${esc(c.id)} &middot; ${esc(c.name)} <span class="mut">${esc(c.meta)}</span></div>`).join("")||'<span class="mut">empty</span>';
+ document.getElementById("b-list").innerHTML=(s.blocked||[]).map(c=>`<div class="row">${esc(c.id)} &middot; ${esc(c.name)} &middot; <span class="bad">${esc(c.why)}</span> &rarr; <code>${fix(c.why)} ${esc(c.id)}</code></div>`).join("")||'<span class="mut">none</span>';
  let h=`<h2>Pending</h2><div class="row">review ${s.review|0} · gates ${s.gates|0} · questions ${s.questions|0}${(s.releases||[]).length?' · releases: '+esc(s.releases.join(", ")):''}</div>`;
  h+="<h2>Usage</h2>"+bar("5h",s.usage&&s.usage.five)+bar("week",s.usage&&s.usage.week);
  if((s.log||[]).length)h+="<h2>Log</h2>"+s.log.map(l=>`<div class="mut">${esc(l)}</div>`).join("");
