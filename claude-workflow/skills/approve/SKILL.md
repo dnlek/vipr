@@ -9,7 +9,9 @@ model: haiku
 1. `ls .autopilot/gates/*.md`; none → "No gates. Autopilot isn't waiting on you." Stop. Also list `## Review` entries awaiting yes/no. Also list packets named in `.autopilot/gates.later` marked `(later)`; remove names from `gates.later` whose packet is gone.
 2. Group packets by kind. Read each packet (≤30 lines). For `content approval` and `## Review` entries show the actual text/diff first; the user judges that, not a summary.
 3. `AskUserQuestion`, up to 4 questions per call, one per packet: `ask` as the question, options = `Approve (Recommended)` (if the packet recommends yes) / `Skip` / `Later` / `Change…`, evidence in the option description. For spend, put the estimate in the question text.
+   For `kind: permission` (a tick was denied a command) the options are instead `Allow (Recommended)` / `Rewrite step` / `Skip` / `Later`.
 4. Apply answers:
+   - **`kind: permission`**: Allow → print the exact `Bash(<cmd>)` rule for the user to add to `.claude/settings.json` (never write it yourself, the classifier refuses), append `approved <date>` to the step, delete the packet, `touch .autopilot/WAKE`. Rewrite → the user's text replaces the step's command / Done-when, step stays `[ ]`, delete the packet, `touch .autopilot/WAKE`. Skip → `[~] skipped <date>`, delete the packet. Later → as below. While the packet exists `sched.sh` does not pick the step.
    - Approve → append `approved <date>` to the step in todo.md; for `## Review` entries mark `[x]`; delete the packet. For **spend/prod write**, approval only unlocks the step: the next autopilot tick runs it, never this skill.
    - Skip → mark the step `[~] skipped <date>`, delete the packet.
    - Later → leave the packet and the step untouched; append the packet name to `.autopilot/gates.later` (one per line). Later never deletes anything.

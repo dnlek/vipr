@@ -16,6 +16,7 @@ ahead=$(git rev-list --count main..HEAD 2>/dev/null || echo 0)
 while IFS=$'\037' read -r n done title tests steps; do
   [ "${done:-0}" = 1 ] || continue
   id="#$n"
+  grep -qx "$id" .autopilot/ready.later 2>/dev/null && continue
   if ! grep -qx "$id test" "$seen"; then
     echo "$id test" >> "$seen"; echo "ready to test $id $title: ${tests:0:200}"; continue
   fi
@@ -27,5 +28,5 @@ while IFS=$'\037' read -r n done title tests steps; do
     case "$r" in review|rejected) bad=1;; esac
   done
   [ $bad = 0 ] || continue
-  echo "$id ship" >> "$seen"; echo "ready to ship $id $title: say merge (to main), deploy preview, or deploy prod"
+  echo "$id ship" >> "$seen"; echo "ready to ship $id $title: ask commit / push / merge / deploy preview"
 done <<< "$items"

@@ -26,6 +26,7 @@ while IFS= read -r id; do [ -n "$id" ] && used+=" ${F[$id]:-}"; done < <(jq -r '
 mapfile -t Q < <(jq -r '.queue[].id' <<<"$s")
 for id in "${Q[@]}"; do
   [ "$n" -ge "$free" ] && break
+  p=${id#\#}; [ -e ".autopilot/gates/${p// /-}.md" ] && continue  # open gate packet (e.g. kind: permission) -> not retried until cleared
   f=${F[$id]:-}
   if [ -z "${f// }" ]; then [ "$nrun" -eq 0 ] && [ "$n" -eq 0 ] && { echo "$id"; n=1; break; }; continue; fi
   ov "$f" "$used" && continue

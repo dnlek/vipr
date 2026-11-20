@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -u
+ORIG_ARGS=("$@")   # kept for self-reload (loop() clobbers $@)
 usage() { cat <<'EOF'
 Usage: autopilot [hub|loop|init|status|tasks|state|ui|migrate|chat] [options] [project-dir]   (dir defaults to CWD)
 
@@ -70,7 +71,7 @@ session() {
 ev() { [ -n "${HUB:-}" ] && printf '%s %s\n' "$(date +%H:%M)" "$*" >> .autopilot/events.log; }
 # why_idle RAW OUT PICKED: one-line reason a tick ran nothing -> .autopilot/why-idle + one ev per distinct text (lastwhy)
 why_idle() {
-  local c b t d kind=permission stuck=
+  local c b t d kind=permission stuck= nodeny
   # repeat picks: same step picked on consecutive non-WORKED ticks = stuck at 2. shortcut: progress = a WORKED line only (commits not checked); upgrade if ticks commit without WORKED
   if [ -n "${pk:-}" ] && [ "$pk" != none ]; then
     if [ "$pk" = "${lastpk:-}" ]; then pkn=$(( ${pkn:-0} + 1 )); else lastpk=$pk; pkn=1; fi
@@ -78,7 +79,11 @@ why_idle() {
   else lastpk=; pkn=0; fi
   local sid=${pk%%,*} g; g=.autopilot/gates/$(printf '%s' "${sid#\#}" | tr ' ' -).md
   c=$(grep -ohiE 'denied: *[A-Za-z0-9_./-]+' "$1" 2>/dev/null | head -1 | sed 's/^[^:]*: *//')
-  if [ -z "$c" ]; then  # wider net: any denied / permission / approval-required line; command = backticked token, else the word before "denied"
+  nodeny=
+  if [ -n "$c" ]; then  # only real commands count: "denied: starved" is prose, not a denial
+    case "$c" in uv|npm|npx|git|gh|pytest|python3|bash|curl|wrangler|claude) ;; *) command -v "$c" >/dev/null 2>&1 || { c=; nodeny=1; };; esac
+  fi
+  if [ -z "$c" ] && [ -z "$nodeny" ]; then  # wider net: any denied / permission / approval-required line; command = backticked token, else the word before "denied"
     d=$( { cat "$1" 2>/dev/null; printf '\n%s\n' "$2"; } | grep -m1 -iE 'denied[^.]*|permission (denied|required)|approval required')
     if [ -n "$d" ]; then
       c=$(printf '%s' "$d" | grep -oE '`[^`]+`' | head -1 | tr -d '`')
@@ -93,7 +98,8 @@ why_idle() {
     else kind='needs user'; c="step ${sid#\#}"; t="made no progress"; fi
     [ -n "$stuck" ] && t="$sid stuck: $t"
     # permission gate: one packet per step, no new one while it exists. shortcut: denial blamed on the first picked step; upgrade when ticks carry the denying step id
-    if [ -n "${pk:-}" ] && [ "$pk" != none ] && [ ! -e "$g" ]; then
+    # never for a step already [x] in todo.md
+    if [ -n "${pk:-}" ] && [ "$pk" != none ] && [ ! -e "$g" ] && ! grep -qE "\[x\].*${sid// / ?}([^A-Za-z0-9]|$)" todo.md 2>/dev/null; then
       mkdir -p .autopilot/gates
       printf -- '---\nkind: %s\nstep: %s\nask: Step %s was denied `%s`: allow it, rewrite the step, or skip?\nevidence: denied `%s` while running step %s\nrecommend: allow\napprove-token: approved %s\n---\n' \
         "$kind" "$sid" "$sid" "$c" "$c" "$sid" "$(date +%F)" > "$g"
@@ -134,11 +140,26 @@ tasks_watch() {
 [ "$sub" = migrate ] && exec "$(dirname "$(readlink -f "$0")")/../issues/migrate.sh" ${MIG:-}
 [ -n "$sub" ] && [ "$sub" != hub ] && exec claude -p "/autopilot $sub" --model "${MODEL:-haiku}" --permission-mode acceptEdits --allowedTools "Bash(git *) Bash(ls *) Bash(grep *) Bash(uv run *)"
 mkdir -p .autopilot
-echo $$ > .autopilot/loop.pid; trap 'rm -f .autopilot/loop.pid' EXIT
+# single loop: live pid in loop.pid (kill -0, as hubline.sh) that is not us -> refuse
+op=$(cat .autopilot/loop.pid 2>/dev/null); [ -n "$op" ] && [ "$op" != "$$" ] && kill -0 "$op" 2>/dev/null && { ev "loop already running (pid $op)"; exit 0; }
+echo $$ > .autopilot/loop.pid
+rm_pid() { [ "$(cat .autopilot/loop.pid 2>/dev/null)" = "$$" ] && rm -f .autopilot/loop.pid; return 0; }; trap rm_pid EXIT
 # usage.json = latest rate_limit_event windows {five_hour,seven_day:{utilization,resetsAt}}; stale (reset passed) counts as 0
 pct() { jq -r --arg k "$1" --argjson n "$(date +%s)" '(.[$k] // {}) | if (.resetsAt // 0) > $n then ((.utilization // 0)*1000|floor/10) else 0 end' .autopilot/usage.json 2>/dev/null || echo 0; }
 reset_in() { jq -r --arg k "$1" --argjson n "$(date +%s)" '((.[$k].resetsAt // $n) - $n + 5)' .autopilot/usage.json 2>/dev/null || echo 3600; }
-loop() { while [ ! -e .autopilot/STOP ]; do
+# reload_check: between ticks only. autopilot.sh changed on disk -> exec the fresh copy (syntax-checked first; a bad edit keeps the old code, one event)
+reload_check() {
+  local m; m=$(stat -c %Y "$me" 2>/dev/null) || return 0
+  [ "$m" = "$m0" ] && return 0
+  if bash -n "$me" 2>/dev/null; then
+    ev "reload: autopilot.sh changed"
+    AP_RELOAD=1 exec "$me" "${ORIG_ARGS[@]}"
+  fi
+  [ "$m" = "${mbad:-}" ] || { ev "reload skipped: syntax error"; mbad=$m; }
+}
+loop() { me=$(readlink -f "$0"); m0=$(stat -c %Y "$me"); mbad=
+while [ ! -e .autopilot/STOP ]; do
+  reload_check
   u5=$(pct five_hour); u7=$(pct seven_day)
   for w in "five_hour ${FIVE_CAP:-80} $u5" "seven_day ${WEEK_CAP:-85} $u7"; do
     set -- $w
@@ -175,10 +196,10 @@ loop() { while [ ! -e .autopilot/STOP ]; do
   pk=$(bash "$sd/state.sh" 2>/dev/null | bash "$sd/sched.sh" 2>/dev/null | paste -sd, -)  # picker chooses the steps (slots, usage cap, Files clashes)
   # picked.json: hub lanes until sub-agent events arrive (removed by clear_slots)
   bash "$sd/state.sh" 2>/dev/null | jq -c --arg pk "${pk:-none}" --argjson now "$(date +%s)" '[.queue[]|select(.id as $i|($pk|split(",")|index($i)))|{id,name,since:$now}]' > .autopilot/picked.json 2>/dev/null || echo '[]' > .autopilot/picked.json
-  claude -p "/autopilot picked: ${pk:-none}"--model "${MODEL:-haiku}" \
+  claude -p "/autopilot picked: ${pk:-none}" --model "${MODEL:-haiku}" \
     --max-budget-usd "${TICK_BUDGET:-1.5}" \
     --permission-mode acceptEdits \
-    --allowedTools "Bash(npm *) Bash(npx *) Bash(git *) Bash(grep *) Bash(ls *) Bash(curl *) Bash(wrangler *) Bash(bash *) Bash(jq *) Bash(python3 *) Bash(pytest *) Bash(uv run *) Bash(claude -p *)" \
+    --allowedTools "Bash(npm *) Bash(npx *) Bash(git *) Bash(grep *) Bash(ls *) Bash(curl *) Bash(wrangler *) Bash(bash *) Bash(jq *) Bash(python3 *) Bash(pytest *) Bash(uv run *) Bash(claude -p *) Artifact ArtifactData" \
     --output-format stream-json --verbose 2>&1 | tee "$raw" \
     | tee >(jq -nR --unbuffered -r -f "$(dirname "$(readlink -f "$0")")/slots.jq" | while IFS= read -r l; do printf '%s\n' "$l" > .autopilot/slots.json.tmp && mv .autopilot/slots.json.tmp .autopilot/slots.json; done) \
     | tee >(if [ -n "${HUB:-}" ]; then jq -nrR --unbuffered -f "$(dirname "$(readlink -f "$0")")/agents.jq" | while read -r l; do printf '%s\n' "$l"; done; else cat >/dev/null; fi) \
@@ -200,7 +221,8 @@ loop() { while [ ! -e .autopilot/STOP ]; do
   case "$last" in *STOP*|*fail*|*blocked*|*review*) ev "tick: ${last#AUTOPILOT: } (5h ${u5}% wk ${u7}%)";; esac  # routine ticks stay out of the hub (a wake = a model turn)
   [ -n "${HUB:-}" ] && bash "$(dirname "$(readlink -f "$0")")/ready.sh" | while read -r l; do ev "$l"; done
   if [ -n "${HUB:-}" ] && [ -f "$sd/starved.sh" ]; then  # starved steps (<id>|<name>|<kind>|<unlocks N>); one event per distinct set, skip gates.later
-    st=$(bash "$sd/state.sh" 2>/dev/null | bash "$sd/starved.sh" 2>/dev/null | awk -F'|' 'NR==FNR{l[$0]=1;next} !($1 in l){printf "%s%s %s [%s]", (c++?"; ":""), $1,$2,$3}' "$( [ -f .autopilot/gates.later ] && echo .autopilot/gates.later || echo /dev/null )" -)
+    touch .autopilot/gates.later  # must exist: an empty first awk file with NR==FNR would swallow stdin
+    st=$(bash "$sd/state.sh" 2>/dev/null | bash "$sd/starved.sh" 2>/dev/null | awk -F'|' 'FILENAME==ARGV[1]{l[$0]=1;next} !($1 in l){printf "%s%s %s [%s]", (c++?"; ":""), $1,$2,$3}' .autopilot/gates.later -)
     [ -n "$st" ] && [ "$st" != "${laststarved:-}" ] && ev "starved ($(printf '%s' "$st" | awk -F'; ' '{print NF}')): $st"
     laststarved=$st
   fi
@@ -231,10 +253,11 @@ loop() { while [ ! -e .autopilot/STOP ]; do
   [ $rc -ne 0 ] && sleep 60
 done; }
 if [ "$sub" = hub ]; then
-  HUB=1; ON_IDLE=wait; : > .autopilot/events.log; rm -f .autopilot/WAKE .autopilot/STOP
+  export HUB=1 ON_IDLE=wait; [ -n "${AP_RELOAD:-}" ] && { loop; exit 0; }   # reloaded loop: no second hub
+  : > .autopilot/events.log; rm -f .autopilot/WAKE .autopilot/STOP
   loop >> .autopilot/live.log 2>&1 & lp=$!
   python3 "$(dirname "$(readlink -f "$0")")/ui.py" --dir "$PWD" ${UIPORT:+--port "$UIPORT"} > .autopilot/ui.out 2>&1 & up=$!
-  trap 'kill $lp $up 2>/dev/null; pkill -P $lp 2>/dev/null; clear_slots' EXIT
+  trap 'kill $lp $up 2>/dev/null; pkill -P $lp 2>/dev/null; clear_slots; rm_pid' EXIT
   for _ in 1 2 3 4 5 6 7 8 9 10; do url=$(head -1 .autopilot/ui.out 2>/dev/null); [ -n "$url" ] && break; sleep 0.5; done
   [ -n "${url:-}" ] && { printf '%s\n' "$url" > .autopilot/ui.url; say "hub: pipeline view $url"; ev "hub: pipeline view $url"; }
   say "hub: ticks run in background (tail -f .autopilot/live.log); events appear in the session ($RC_NAME)"
@@ -242,5 +265,5 @@ if [ "$sub" = hub ]; then
   CLAUDE_AUTOCOMPACT_PCT_OVERRIDE="${HUB_COMPACT_PCT:-30}" cl --model "${HUB_MODEL:-sonnet}" --settings "{\"statusLine\":{\"type\":\"command\",\"command\":\"bash $(dirname "$(readlink -f "$0")")/hubline.sh\",\"refreshInterval\":2}}" --append-system-prompt "$hub_rules" "Load the Monitor tool (ToolSearch select:Monitor) and arm it on: tail -n0 -F .autopilot/events.log (timeout_ms 1800000; re-arm whenever it expires). Then say 'hub ready' with the open-step count (grep -c '\\[ \\]' todo.md)." </dev/tty
   exit 0
 fi
-trap clear_slots EXIT
+trap 'clear_slots; rm_pid' EXIT
 loop

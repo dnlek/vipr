@@ -34,7 +34,7 @@ out=$(bash "$D/ready.sh")
 [ -z "$(bash "$D/ready.sh")" ] && ok "second run silent (not ahead)" || bad "second run" "nonempty"
 ahead
 out=$(bash "$D/ready.sh")
-[ "$out" = "ready to ship #1 Done thing: say merge (to main), deploy preview, or deploy prod" ] && ok "ship line" || bad "ship line" "$out"
+[ "$out" = "ready to ship #1 Done thing: ask commit / push / merge / deploy preview" ] && ok "ship line" || bad "ship line" "$out"
 [ -z "$(bash "$D/ready.sh")" ] && ok "ship once" || bad "ship once" "nonempty"
 
 mk b; ahead; echo "#1 test" > .autopilot/ready.seen
@@ -50,5 +50,8 @@ mk d; ahead; echo "#1 test" > .autopilot/ready.seen   # item without any Test: l
 printf '1. [ ] **#1 — No tests** (M)\n   a. [x] **A** (S)\n' > todo.md; git commit -qam notests   # keep tree clean so only the review check can block
 echo '{"id":"#1a","result":"review"}' > .autopilot/outcomes.jsonl
 [ -z "$(bash "$D/ready.sh")" ] && ok "no Test: line, review still blocks ship" || bad "no Test: line" "nonempty"
+
+mk e; echo "#1" > .autopilot/ready.later
+[ -z "$(bash "$D/ready.sh")" ] && ok "id in ready.later is skipped" || bad "ready.later" "nonempty"
 
 exit $fail

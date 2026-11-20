@@ -16,6 +16,8 @@ cat > todo.md <<'M'
    c. [ ] **C** (S; sonnet). Files: `src/a`. Reuse: x.
    d. [ ] **D** (S; sonnet): no file list here.
    e. [ ] **E** (S; sonnet). Files: `src/e.sh`.
+2. [ ] **#11 — y** (M)
+   j. [ ] **J** (S; sonnet). Files: `src/j.sh`.
 M
 # st <queue ids...> ; env RUN (json array), P5, P7
 st() {
@@ -39,6 +41,11 @@ chk "slots-running limit" "$(RUN=$R pick '#1 b' '#1 e')" '#1 b'
 R='[{"id":"t1","desc":"code-writer: #1 a work"}]'
 chk "overlap with running" "$(RUN=$R pick '#1 c' '#1 e')" '#1 e'
 chk "no Files blocked by running" "$(RUN=$R pick '#1 d' '#1 e')" '#1 e'
+# permission packet for a step -> not picked until the packet is cleared
+mkdir -p .autopilot/gates; printf -- '---\nkind: permission\n---\n' > .autopilot/gates/11-j.md
+chk "permission packet -> not picked" "$(pick '#11 j' '#1 a')" '#1 a'
+rm .autopilot/gates/11-j.md
+chk "packet removed -> picked" "$(pick '#11 j' '#1 a')" '#11 j,#1 a'
 # starved.sh: 4 slots, 1 picked, blocked = 2 gated (#1 g2 unlocks 2) + 1 failed review
 sv() { jq -nc --argjson r "${RUN:-[]}" '{slots:4,running:$r,usage:{five:{pct:1,cap:80},week:{pct:1,cap:85}},
   queue:[{id:"#1 d",name:"n",meta:"S"}],
