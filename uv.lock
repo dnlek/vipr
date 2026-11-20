@@ -379,7 +379,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "pathspec", specifier = ">=1.1.1" },
-    { name = "requests", specifier = ">=2.31.0" },
+    { name = "requests", specifier = ">=2.32.4" },
     { name = "tiktoken", specifier = ">=0.7.0" },
 ]
 
