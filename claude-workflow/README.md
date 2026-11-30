@@ -1,5 +1,5 @@
 # claude-workflow
-Personal Claude Code workflow: `/todo` → `/next` / `/next-batch` → `/ship`, plus `/autopilot` (autonomous loop), `/approve`, `/audit`, `/unblock`.
+Personal Claude Code workflow: `/todo` → `/next` / `/next-batch` → `/deliver`, plus `/autopilot` (autonomous loop), `/approve`, `/audit`, `/unblock`.
 
 Install: `./install.sh` (symlinks into `~/.claude`, `autopilot` into `~/.local/bin`). Edit files here; changes are live.
 

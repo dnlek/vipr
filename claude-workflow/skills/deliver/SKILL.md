@@ -1,6 +1,6 @@
 ---
-name: ship
-description: Commit the finished todo steps, push, and deploy if asked. Use for "/ship", "/ship deploy", "commit and push", "commit, push and deploy".
+name: deliver
+description: Commit the finished todo steps, push, and deploy if asked. Use for "/deliver", "/deliver deploy", "commit and push", "commit, push and deploy".
 model: haiku
 ---
 
