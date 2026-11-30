@@ -69,6 +69,7 @@ END { if (!done) { print "ERR:id not found" > "/dev/stderr"; exit 2 } if (bad) e
 
 # note: -v line. Appends under ## Inbox, creating it above ## Review (or at end).
 NOTE='
+BEGIN { line=ENVIRON["NOTE_LINE"] }
 { L[++n]=$0 }
 END {
   for (i=1;i<=n;i++) if (L[i]=="## Inbox") { ib=i; break }
@@ -107,7 +108,7 @@ while IFS= read -r raw || [ -n "$raw" ]; do
           mode=step; num=$n1; id=${id: -1}; before=${before: -1}
         else why="bad id/before"; fi
         if [ -z "$why" ]; then
-          if [ "$mode" = item ]; then ids=$id; bf=$before; else ids=$id; bf=$before; fi
+          ids=$id; bf=$before
           err=$(awk -v mode=$mode -v id="$ids" -v before="$bf" -v num="$num" -v stale=$stale "$MOVE" todo.md 2>&1 >"$tmp") || why=${err#ERR:}
         fi ;;
       skip|retry)
@@ -120,7 +121,7 @@ while IFS= read -r raw || [ -n "$raw" ]; do
         elif [ ${#txt} -gt 500 ]; then why="note too long"
         else
           txt=${txt//$'\n'/ }
-          awk -v line="- $txt (board, $(date +%F))" "$NOTE" todo.md >"$tmp" || why="note failed"
+          NOTE_LINE="- $txt (board, $(date +%F))" awk "$NOTE" todo.md >"$tmp" || why="note failed"
         fi ;;
       *) why="unknown op" ;;
     esac

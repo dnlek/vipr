@@ -79,4 +79,8 @@ out=$(bash "$D/reorder.sh")
 [ "$out" = "2 applied, 0 rejected" ] && ok "move-to-end applied" || bad "move-to-end" "$out"
 exp=$(printf '%s\n' '# todo' '' '## Plan' '' '1. [ ] **#1 — A** (S).' '   b. [ ] **Two** (S).' '   a. [ ] **One** (S).' '' '2. [ ] **#9 — C** (S).' '' '3. [ ] **#8 — B** (S).' '' '## Review')
 [ "$(cat todo.md)" = "$exp" ] && ok "move-to-end order+renumber" || { bad "move-to-end result" ""; diff <(echo "$exp") todo.md; }
+printf '# todo\n\n## Plan\n\n## Review\n' >todo.md
+jq -nc --arg t 'a\nb\\c' '{op:"note",text:$t}' >.autopilot/commands/edits.jsonl
+bash "$D/reorder.sh" >/dev/null
+grep -qF -- '- a\nb\\c (board, ' todo.md && sed -n '/^## Inbox/,/^## Review/p' todo.md | grep -qF 'a\nb\\c' && ok "note keeps backslashes literally" || { bad "note backslashes" ""; cat todo.md; }
 exit $fail
