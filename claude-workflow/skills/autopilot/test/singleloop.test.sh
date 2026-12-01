@@ -25,5 +25,20 @@ chk "(2) exit" "$rc" 0
 chk "(2) starts" "$out" started
 grep -q "already running" .autopilot/events.log && { echo "FAIL (2) refused on stale pid"; f=1; }
 
+sleep 30 & live=$!
+echo $live > .autopilot/loop.pid; : > .autopilot/events.log
+out=$(AP_RELOAD=1; eval "$guard"; echo started; cat .autopilot/loop.pid); rc=$?
+chk "(3) reload exit" "$rc" 0
+chk "(3) reload starts, pid is ours" "$out" "started
+$$"
+grep -q "already running" .autopilot/events.log && { echo "FAIL (3) reload refused"; f=1; }
+
+echo $live > .autopilot/loop.pid; : > .autopilot/events.log
+out=$(AP_RELOAD= run); rc=$?
+chk "(4) empty AP_RELOAD exit" "$rc" 0
+chk "(4) empty AP_RELOAD refused" "$out" ""
+grep -q "loop already running (pid $live)" .autopilot/events.log || { echo "FAIL (4) no event"; f=1; }
+kill $live 2>/dev/null; wait $live 2>/dev/null
+
 [ $f = 0 ] && echo "singleloop: ok"
 exit $f
