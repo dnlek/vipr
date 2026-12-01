@@ -46,6 +46,18 @@ sense_case() {  # $1 due output, $2 sense.sh output, $3 usage.json -> prints sen
 page' 'static 2' '{}')" = 1 ]; ok $? "sense: two due -> only the first, one call"
 [ "$(sense_case '' llm '{}')" = 0 ] && [ ! -e "$T/sensed" ]; ok $? "sense: nothing due -> none"
 [ "$(sense_case code llm "{\"five_hour\":{\"utilization\":0.99,\"resetsAt\":$(( $(date +%s) + 3600 ))}}")" = 0 ]; ok $? "sense: usage over cap -> none"
+# tidy + gitscan: each once per pass; same gitscan line twice -> one event. 2 passes: claude stub WORKED, 2nd call touches STOP
+printf '#!/usr/bin/env bash\nexit 0\n' > bin/sleep; chmod +x bin/sleep
+printf '#!/usr/bin/env bash\necho x >> "%s/tidy.n"\necho "3 changes"\n' "$T" > "$T/skill/tidy.sh"
+printf '#!/usr/bin/env bash\necho x >> "%s/gs.n"\necho "dirty: 20 files, oldest 30h"\n' "$T" > "$T/skill/gitscan.sh"
+printf '#!/usr/bin/env bash\necho x >> "%s/cl.n"\n[ "$(wc -l < "%s/cl.n")" -ge 2 ] && touch .autopilot/STOP\necho '"'"'{"type":"result","result":"AUTOPILOT: WORKED"}'"'"'\n' "$T" "$T" > bin/claude
+printf '#!/usr/bin/env bash\nexit 0\n' > "$T/skill/due.sh"
+rm -f "$T"/*.n .autopilot/STOP .autopilot/events.log .autopilot/slots.json; echo '{}' > .autopilot/usage.json
+HUB=1 PLAIN=1 PATH="$T/bin:$PATH" ON_IDLE=quit BRANCH=current timeout 30 bash "$A2" >"$T/run.log" 2>&1
+[ "$(wc -l < "$T/cl.n")" = 2 ] && [ "$(wc -l < "$T/tidy.n")" = 2 ] && [ "$(wc -l < "$T/gs.n")" = 2 ]; ok $? "tidy+gitscan: once per pass (2 passes)"
+[ "$(grep -c 'tidy: 3 changes' .autopilot/events.log)" = 2 ]; ok $? "tidy: event each pass with changes"
+[ "$(grep -c 'dirty: 20 files' .autopilot/events.log)" = 1 ]; ok $? "gitscan: same line twice -> one event"
+rm -f .autopilot/STOP
 P=$((20000 + RANDOM % 20000))
 bash "$A" ui --port "$P" > ui.out 2>&1 & UP=$!
 for _ in $(seq 20); do grep -q 'key=' ui.out && break; sleep 0.3; done

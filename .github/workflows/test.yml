@@ -1,0 +1,18 @@
+name: test
+on: [push, pull_request]
+jobs:
+  uv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync
+      - run: uv run pytest -q
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          f=0
+          for t in $(git ls-files 'test/*.test.sh' '*/test/*.test.sh'); do bash "$t" || f=1; done
+          exit $f
