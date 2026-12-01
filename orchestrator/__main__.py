@@ -14,6 +14,7 @@ from . import progress as _prog
 from .autodetect import detect_project
 from .config import load_config_file
 from .editor import apply_edits, retry_edits_with_llm, split_large_edits
+from .engine import Engine
 from .executor import (
     _run,
     commit_all,
@@ -31,7 +32,6 @@ from .executor import (
 )
 from .github import (
     detect_github_owner_repo,
-    fetch_github_issues,
     find_open_vipr_prs,
     format_cycle_summary_comment,
     format_review_comment,
@@ -47,6 +47,15 @@ from .planner import is_answer_question_intent, plan_task
 from .progress import StatusAwareHandler
 from .repo_map import build_repo_map
 from .reviewer import run_all_reviews
+from .sources import (
+    GitHubIssuesSource,
+    InlineSource,
+    JsonFileSource,
+    TaskSource,
+    TaskSourceError,
+    filter_only,
+)
+from .state import FileRunStateStore
 from .syntax_check import SOURCE_SYNTAX_SUFFIXES, check_syntax
 from .vipr_state import fetch_context_chunk_snippets, sync_vipr_file_index
 
@@ -73,7 +82,8 @@ Output rules:
   only for renames/moves inside the repo (both paths repo-relative).
 - If a path already exists in the repo (or appears in the file list / repo_map output), you MUST use
   "edits" with search/replace blocks — never put that path under "new_files". Full-file
-  "new_files" overwrites for existing modules are wrong for renames/refactors and will break the tree.
+  "new_files" overwrites for existing modules are wrong for renames/refactors and will break \
+the tree.
 - For renames (packages, dirs, imports, strings): use many small "edits" across the right files;
   do not invent a replacement implementation of an unrelated module.
 - On the final turn, respond with ONLY the JSON object — no preamble, no markdown fences, no
@@ -93,7 +103,8 @@ Return ONLY a valid JSON object — no prose, no markdown outside the JSON:
     {"path": "relative/path/from/project/root.ext", "content": "<full file content>"}
   ],
   "edits": [
-    {"path": "relative/path/existing.py", "search": "<exact verbatim text>", "replace": "<replacement>"}
+    {"path": "relative/path/existing.py", "search": "<exact verbatim text>", \
+"replace": "<replacement>"}
   ],
   "summary": "one-line description of what was implemented",
   "notes": "one sentence: key decisions or trade-offs only"
@@ -142,7 +153,8 @@ Return ONLY a valid JSON object:
     {"path": "relative/path", "content": "<complete new file content>"}
   ],
   "edits": [
-    {"path": "relative/path/existing.py", "search": "<exact verbatim text>", "replace": "<replacement>"}
+    {"path": "relative/path/existing.py", "search": "<exact verbatim text>", \
+"replace": "<replacement>"}
   ],
   "summary": "one-line description of what changed",
   "addressed": ["one-sentence description per fix"],
@@ -178,7 +190,8 @@ Return ONLY a valid JSON object:
     {"path": "relative/path", "content": "<full content>"}
   ],
   "edits": [
-    {"path": "relative/path/existing.py", "search": "<exact verbatim text>", "replace": "<replacement>"}
+    {"path": "relative/path/existing.py", "search": "<exact verbatim text>", \
+"replace": "<replacement>"}
   ],
   "summary": "one-line description of what was fixed"
 }"""
@@ -616,7 +629,7 @@ def implement(task: dict) -> dict:
         log.info("  implement new_files paths: %s%s", ", ".join(paths[:24]), tail)
     if _ed:
         c = Counter(str(e.get("path", "")) for e in _ed if isinstance(e, dict) and e.get("path"))
-        parts = [f"{p}×{n}" for p, n in sorted(c.items(), key=lambda x: (-x[1], x[0]))[:24]]
+        parts = [f"{p}\u00d7{n}" for p, n in sorted(c.items(), key=lambda x: (-x[1], x[0]))[:24]]
         etail = f" …({len(c) - 24} more paths)" if len(c) > 24 else ""
         log.info(
             "  implement edits: %d block(s) over %d path(s) — %s%s",
@@ -665,7 +678,8 @@ def apply_fixes(
 
     sep = "─" * 60
     arch_prefix = (
-        f"PROJECT ARCHITECTURE AND CONSTRAINTS (follow strictly):\n{config.PROJECT_CONTEXT}\n\n{sep}\n\n"
+        "PROJECT ARCHITECTURE AND CONSTRAINTS (follow strictly):\n"
+        f"{config.PROJECT_CONTEXT}\n\n{sep}\n\n"
         if config.PROJECT_CONTEXT
         else ""
     )
@@ -767,7 +781,8 @@ def apply_tool_fixes(
     ]
     total_chars = sum(len(m["content"]) for m in messages)
     log.info(
-        "  tool-fix context: %d failing tool(s) | %d file(s) in prompt (%d named in output) | total≈%dtok",
+        "  tool-fix context: %d failing tool(s) | %d file(s) in prompt "
+        "(%d named in output) | total≈%dtok",
         len(failures), len(ordered), len(mentioned), total_chars // 4,
     )
 
@@ -970,7 +985,7 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
         )
         cycle_tool_results: list[dict] = []
 
-        def _collect_failures() -> list[dict]:
+        def _collect_failures(syntax_paths: list[str] = syntax_paths) -> list[dict]:
             nonlocal cycle_tool_results
             syntax = check_syntax(syntax_paths, config.WORK_DIR, config.PROJECT_PROFILE)
             if syntax:
@@ -1018,7 +1033,9 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
                 )
             fix = apply_tool_fixes(task, failures_for_fix, touched_py=validated_py)
             fix_new = filter_gitignored(fix.get("new_files", []))
-            fix_edits = split_large_edits(fix.get("edits", []), config.WORK_DIR, config.MAX_EDIT_SEARCH_LINES)
+            fix_edits = split_large_edits(
+                fix.get("edits", []), config.WORK_DIR, config.MAX_EDIT_SEARCH_LINES
+            )
             write_files(fix_new)
             fix_failed = apply_edits(fix_edits, config.WORK_DIR)
             if fix_failed:
@@ -1451,46 +1468,24 @@ def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
         log.warning("Could not refresh .vipr/files.db index", exc_info=True)
 
     tasks_path: Path | None = None
-
-
     if cli_cfg.inline_tasks:
-        tasks = [{
-            "id": f"local__{i}",
-            "title": t,
-            "description": t
-        } for i, t in enumerate(cli_cfg.inline_tasks)]
-
+        source: TaskSource = InlineSource(cli_cfg.inline_tasks)
     elif cli_cfg.tasks:
         tasks_path = Path(cli_cfg.tasks)
-        if not tasks_path.exists():
-            log.error("Tasks file not found: %s", tasks_path)
-            sys.exit(1)
-        tasks: list[dict] = json.loads(tasks_path.read_text())
-        for t in tasks:
-            for field in ("id", "title", "description"):
-                if field not in t:
-                    log.error("Task missing required field '%s': %s", field, t)
-                    sys.exit(1)
+        source = JsonFileSource(tasks_path)
     else:
-        tasks = fetch_github_issues(
-            labels=config.GITHUB_ISSUE_LABELS or None,
-            state=config.GITHUB_ISSUE_STATE,
-        )
-        if not tasks:
-            log.error("No tasks found. Create GitHub issues or pass --tasks <file>.")
-            sys.exit(1)
-        # bugs first (label "bug"), then all others; each group by ascending issue number
-        tasks.sort(key=lambda t: (
-            0 if "bug" in t.get("tags", []) else 1,
-            t.get("_github_issue_number", 0),
-        ))
+        source = GitHubIssuesSource(config.GITHUB_ISSUE_LABELS, config.GITHUB_ISSUE_STATE)
+    try:
+        tasks = source.load()
+    except TaskSourceError as e:
+        sys.exit(f"ERROR {e}")
 
     config.PROJECT_CONTEXT = load_project_docs(
         tasks_path or config.WORK_DIR / "_none_", config.WORK_DIR
     )
 
+    tasks = filter_only(tasks, cli_cfg.only)
     if cli_cfg.only:
-        tasks = [t for t in tasks if t["id"] in cli_cfg.only]
         log.info("Running %d filtered task(s): %s", len(tasks), cli_cfg.only)
     else:
         log.info("Running %d task(s)", len(tasks))
@@ -1507,41 +1502,16 @@ def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
         return
 
     # Check for open PRs from previous runs and let the user decide what to do
-    if not cli_cfg.no_resume:
-        if resume_open_prs(cli_cfg.base_branch):
-            log.info("Exiting at user request.")
-            sys.exit(0)
+    if not cli_cfg.no_resume and resume_open_prs(cli_cfg.base_branch):
+        log.info("Exiting at user request.")
+        sys.exit(0)
 
-    results = []
-    for i, task in enumerate(tasks, 1):
-        log.info("\nTask %d/%d", i, len(tasks))
-        try:
-            summary = run_task(task, cli_cfg.base_branch, pr_base)
-            results.append(summary)
-        except KeyboardInterrupt:
-            log.warning("Interrupted — stopping after task %s", task["id"])
-            results.append({
-                "task_id": task["id"],
-                "task_title": task["title"],
-                "status": "interrupted",
-                "good_to_go": False,
-                "cycles_completed": 0,
-                "final_score": None,
-                "avg_scores_per_cycle": [],
-            })
-            break
-        except Exception:
-            log.exception("Task %s crashed", task["id"])
-            results.append({
-                "task_id": task["id"],
-                "task_title": task["title"],
-                "status": "error",
-                "good_to_go": False,
-                "cycles_completed": 0,
-                "final_score": None,
-                "avg_scores_per_cycle": [],
-            })
+    engine = Engine(run_task=run_task, state=FileRunStateStore(config.REVIEWS_DIR))
+    results = engine.run(tasks, cli_cfg.base_branch, pr_base)
+    _print_report(results)
 
+
+def _print_report(results: list[dict]) -> None:
     width = 62
     print(f"\n{'='*width}")
     print("VIPR RUN COMPLETE")
@@ -1555,13 +1525,6 @@ def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
     approved = sum(1 for r in results if r.get("good_to_go"))
     print(f"\nApproved: {approved}/{len(results)}")
     print(f"{'='*width}\n")
-
-    config.REVIEWS_DIR.mkdir(parents=True, exist_ok=True)
-    run_out = {
-        "timestamp": datetime.now(UTC).isoformat(),
-        "tasks": results,
-    }
-    (config.REVIEWS_DIR / "run_summary.json").write_text(json.dumps(run_out, indent=2))
 
 
 def main(argv: list[str] | None = None) -> None:

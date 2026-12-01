@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-01
+
+- Engine extraction (`orchestrator/engine.py`, `sources.py`, `state.py`): the run loop moved out of `run_orchestrator` into `Engine(run_task, state).run(...)`; task loading is `TaskSource` (`InlineSource`, `JsonFileSource`, `GitHubIssuesSource`) raising `TaskSourceError`; run summary written through `RunStateStore` (`FileRunStateStore`). Behaviour unchanged. Tests: `tests/test_engine.py` (10).
+- Lint: `uv run ruff check .` clean (84 pre-existing errors fixed, no rule ignores added). `ruff` added to the dev group.
+
 ## 2026-11-30
 
 - #27 a: single-loop guard (`autopilot.sh:155`) is skipped when `AP_RELOAD` is set, so the `exec`-reloaded loop (new `$$`, hub pid still in `loop.pid`) no longer refuses itself; it rewrites `loop.pid`. Without `AP_RELOAD` the refusal is unchanged. Tests: `test/singleloop.test.sh` (3, 4), `test/reload.test.sh`.
