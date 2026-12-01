@@ -2,6 +2,9 @@
 
 ## 2026-11-30
 
+- #21 m: `autopilot.sh` runs `tidy.sh` each pass (`tidy: <n> changes` event) and `gitscan.sh` once per pass (event only when the line changes); hub shows `dirty:` and offers `/deliver`. Test: `test/wire.test.sh`.
+- #21 n: `.github/workflows/test.yml` (from `ci-init.sh`): uv job (`uv sync`, `pytest -q`) and shell job (`test/*.test.sh`) on push and pull_request.
+- #23 c: `/approve` on `kind: permission`: Allow for autopilot appends `rules:` to `.autopilot/allow.txt`, queues a `retry` op when `retry: yes`, deletes the packet, touches WAKE; Allow always also prints the `permissions.allow` lines to paste.
 - #21 k: `ci-init.sh` writes `.github/workflows/test.yml` per stack (node/uv/shell; refuses if present unless `--force`, refuses with no stack); `/deliver` runs `sensors/code.sh` before push and stops on findings. Test: `test/ci-init.test.sh`.
 - #21 l: `gitscan.sh` prints one `dirty: … → /deliver` line when dirty files, oldest change age or unpushed commits pass `MAX_DIRTY`/`MAX_DIRTY_AGE_H`/`MAX_UNPUSHED`, naming the done items those files belong to. Test: `test/gitscan.test.sh`.
 - #22 f: `/approve` asks "Is <precondition> done?" for `gated (precondition: …)` steps (Done → `precondition met <date>`); autopilot SKILL.md: `approved` no longer lifts a precondition.
