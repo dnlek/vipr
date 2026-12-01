@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # perms.sh <id>: print the Bash rules a todo.md step needs that no allowlist covers (one per line).
+# perms.sh --text: same classifier over backticked tokens on stdin; prints every rule, no allowlist filter.
 # id: "#192 c" | "192c" | "#192c". Run in repo root. Allowlists: allow.base, .autopilot/allow.txt, .claude/settings{,.local}.json permissions.allow.
 set -u
 d=$(dirname "$(readlink -f "$0")")
+# --text: classify the backticked tokens of stdin (no todo.md, no allowlist filter) and print every rule; the one command-like test
+if [ "${1:-}" = --text ]; then text=1; block=$(cat)
+else
 id=$(printf '%s' "$*" | tr -d '# ')
 n=${id%%[!0-9]*}; l=${id#"$n"}
 [ -n "$n" ] && [ -n "$l" ] && [ -f todo.md ] || exit 0
@@ -15,6 +19,7 @@ block=$(awk -v n="$n" -v l="$l" '
   $0 ~ /^[0-9]+\. \[.\] \*\*#/ { item=0 }
   item && ($0 ~ "^ *" l "\\. \\[" || $0 ~ "^ *- \\[.\\] \\*\\*" l "\\.") { inb=1; si=ind($0); print }
 ' todo.md)
+fi
 [ -n "$block" ] || exit 0
 runners=' node python3 uv npx bash tsx '
 isfile() { [[ $1 == *.mjs || $1 == *.js || $1 == *.sh || $1 == *.py || $1 == *.ts ]]; }
@@ -49,6 +54,7 @@ for e in "${toks[@]}"; do
   elif [[ ${runners} == *" $c "* ]] && [ -n "${w[1]:-}" ] && ispath "${w[1]}"; then rules+=("$c ${w[1]}")
   else rules+=("$c"); fi
 done
+[ -n "${text:-}" ] && { for r in "${rules[@]}"; do printf 'Bash(%s *)\n' "$r"; done | awk '!s[$0]++'; exit 0; }
 # allowlists -> prefixes
 pats=()
 rd() { while IFS= read -r p; do [ -n "$p" ] && pats+=("$p"); done; }

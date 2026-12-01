@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # why_idle: denied line -> rule to add; nothing runnable; same text twice -> one event
-src=$(dirname "$(readlink -f "$0")")/../autopilot.sh
+src=$(dirname "$(readlink -f "$0")")/../autopilot.sh; AP_DIR=$(dirname "$src")
 cd "$(mktemp -d)" || exit 1; mkdir -p .autopilot/gates
 eval "$(sed -n '/^ev() {/p;/^why_idle() {/,/^}/p' "$src")"
 unset pk lastpk pkn
@@ -23,10 +23,11 @@ grep -q 'blocked: needs API key' .autopilot/why-idle || { echo "FAIL blocked"; f
 
 # step 14: wider denial match -> permission packet for the picked step
 rm -rf .autopilot/gates .autopilot/events.log; mkdir -p .autopilot/gates; lastwhy=; lastpk=; pkn=0
-printf '· claude -p spike denied (approval required)\n' > raw
+printf '· `spike` and `node scripts/spike.mjs` denied (approval required)\n' > raw
 pk="#11 g"; why_idle raw "AUTOPILOT: IDLE" "$pk"
 grep -q '^kind: permission' .autopilot/gates/11-g.md 2>/dev/null || { echo "FAIL wide denial packet"; f=1; }
-grep -q 'spike' .autopilot/gates/11-g.md 2>/dev/null || { echo "FAIL wide denial cmd"; f=1; }
+grep -q 'node scripts/spike.mjs' .autopilot/gates/11-g.md 2>/dev/null || { echo "FAIL wide denial cmd"; f=1; }
+grep -q '^evidence: denied `' .autopilot/gates/11-g.md 2>/dev/null || { echo "FAIL denial evidence"; f=1; }
 
 # same step picked twice, no progress -> packet + exactly one idle: event
 rm -rf .autopilot/gates .autopilot/events.log; mkdir -p .autopilot/gates; lastwhy=; lastpk=; pkn=0
@@ -65,5 +66,29 @@ rm -rf .autopilot/gates; mkdir -p .autopilot/gates; lastwhy=; printf -- '- [x] *
 why_idle raw "AUTOPILOT: WORKED" "$pk"
 chk "done step no packet" "$(ls .autopilot/gates | wc -l)" 0
 rm -f todo.md
+
+# #23 d: Blocked text without a command -> ask carries the Blocked text, not "denied `step"
+rm -rf .autopilot/gates; mkdir -p .autopilot/gates; lastwhy=; lastpk=; pkn=0
+printf 'approval required\n' > raw; pk="#8 b"
+why_idle raw $'AUTOPILOT: IDLE\nBlocked: needs the staging API key from ops' "$pk"
+grep -q '^ask: Step #8 b was blocked: needs the staging API key from ops: rewrite or skip?' .autopilot/gates/8-b.md 2>/dev/null || { echo "FAIL blocked ask"; f=1; }
+grep -q 'denied `step' .autopilot/gates/8-b.md 2>/dev/null && { echo "FAIL blocked ask says denied step"; f=1; }
+grep -q '^evidence: blocked while running step #8 b' .autopilot/gates/8-b.md 2>/dev/null || { echo "FAIL blocked evidence"; f=1; }
+
+# #23 e: only command-like backticked tokens; no word-before-"denied" guess; no path rules
+t23() { rm -rf .autopilot/gates; mkdir -p .autopilot/gates; lastwhy=; lastpk=; pkn=0; printf '%s\n' "$1" > raw; pk="#9 e"; why_idle raw "AUTOPILOT: IDLE" "$pk"; }
+t23 'Bash has been denied'
+[ -e .autopilot/gates/9-e.md ] && grep -q '^kind: needs user' .autopilot/gates/9-e.md || { echo "FAIL has been denied: needs-user packet"; f=1; }
+grep -qi 'been' .autopilot/gates/9-e.md && { echo "FAIL been packet"; f=1; }
+t23 'permission denied for `cooking-converter/turkey-size-calculator`'
+grep -q '^kind: needs user' .autopilot/gates/9-e.md 2>/dev/null || { echo "FAIL page path needs user"; f=1; }
+grep -q 'turkey-size' .autopilot/gates/9-e.md && { echo "FAIL page path in packet"; f=1; }
+t23 'executor was denied `node scripts/pull-page.mjs`'
+grep -q '^kind: permission' .autopilot/gates/9-e.md 2>/dev/null || { echo "FAIL real cmd kind"; f=1; }
+grep -q 'node scripts/pull-page.mjs' .autopilot/gates/9-e.md 2>/dev/null || { echo "FAIL real cmd rule"; f=1; }
+grep -q 'Bash(cooking' .autopilot/gates/9-e.md && { echo "FAIL path rule"; f=1; }
+
+# perms.sh --text: classifier over stdin
+chk "perms --text" "$(printf 'denied `node scripts/a.mjs`, `cooking/x-y`, `du -h`, `been`\n' | bash "$AP_DIR/perms.sh" --text | tr '\n' '|')" 'Bash(node scripts/a.mjs *)|Bash(du *)|'
 
 [ $f = 0 ] && echo "whyidle: ok"; exit $f
