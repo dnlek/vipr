@@ -7,6 +7,8 @@ ok() { echo "ok - $1"; }
 bad() { echo "FAIL - $1: $2"; fail=1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 cd "$T" && mkdir -p .autopilot/commands
+# golden has notes dated 2026-11-19: pin `date +%F` (other date calls pass through)
+mkdir -p "$T/bin"; printf '#!/bin/sh\n[ "$1" = "+%%F" ] && { echo 2026-11-19; exit; }\nexec /bin/date "$@"\n' > "$T/bin/date"; chmod +x "$T/bin/date"; export PATH="$T/bin:$PATH"
 
 cat >todo.md <<'EOF'
 # todo
