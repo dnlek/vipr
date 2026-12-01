@@ -189,10 +189,24 @@ while [ ! -e .autopilot/STOP ]; do
   done
   [ -n "${HUB:-}" ] && bash "$(dirname "$(readlink -f "$0")")/ready.sh" | while read -r l; do ev "$l"; done
   [ -s .autopilot/commands/edits.jsonl ] && ev "board: $(bash "$(dirname "$(readlink -f "$0")")/reorder.sh")"
+  sd=$(dirname "$(readlink -f "$0")")
+  # sense lane: one due sensor per pass, only with a free slot and 5h usage under the cap (static 0 = no LLM)
+  sn=$(bash "$sd/due.sh" 2>/dev/null | head -1)
+  if [ -n "$sn" ] && awk "BEGIN{exit !($u5 < ${FIVE_CAP:-80})}" \
+     && [ "$(jq 'length' .autopilot/slots.json 2>/dev/null || echo 0)" -lt "$(bash "$sd/state.sh" 2>/dev/null | jq '.slots // 1')" ]; then
+    r=$(bash "$sd/sense.sh" "$sn" 2>/dev/null | tail -1)
+    case "$r" in
+      "static 0") ev "sense: $sn clean" ;;
+      static\ *|llm)
+        claude -p "/autopilot sense $sn" --model "${MODEL:-haiku}" --max-budget-usd "${SENSE_BUDGET:-0.5}" \
+          --permission-mode acceptEdits \
+          --allowedTools "Bash(npm *) Bash(npx *) Bash(git *) Bash(grep *) Bash(ls *) Bash(curl *) Bash(wrangler *) Bash(bash *) Bash(jq *) Bash(python3 *) Bash(pytest *) Bash(uv run *) Bash(claude -p *) Artifact ArtifactData mcp__plugin_playwright_playwright__browser_navigate mcp__plugin_playwright_playwright__browser_snapshot mcp__plugin_playwright_playwright__browser_click mcp__plugin_playwright_playwright__browser_evaluate mcp__plugin_playwright_playwright__browser_emulate_media mcp__plugin_playwright_playwright__browser_wait_for mcp__plugin_playwright_playwright__browser_hover mcp__plugin_playwright_playwright__browser_resize mcp__plugin_playwright_playwright__browser_take_screenshot mcp__plugin_playwright_playwright__browser_console_messages mcp__plugin_playwright_playwright__browser_network_requests" 2>&1 | tail -3
+        ev "sense: $sn → ${r#static } findings" ;;
+    esac
+  fi
   b5=$u5; b7=$u7
   raw=.autopilot/last-tick.jsonl
   rule "tick $(date +%H:%M)"
-  sd=$(dirname "$(readlink -f "$0")")
   pk=$(bash "$sd/state.sh" 2>/dev/null | bash "$sd/sched.sh" 2>/dev/null | paste -sd, -)  # picker chooses the steps (slots, usage cap, Files clashes)
   # picked.json: hub lanes until sub-agent events arrive (removed by clear_slots)
   bash "$sd/state.sh" 2>/dev/null | jq -c --arg pk "${pk:-none}" --argjson now "$(date +%s)" '[.queue[]|select(.id as $i|($pk|split(",")|index($i)))|{id,name,since:$now}]' > .autopilot/picked.json 2>/dev/null || echo '[]' > .autopilot/picked.json

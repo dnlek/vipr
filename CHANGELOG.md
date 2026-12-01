@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-11-30
+
+- #21 a: `claude-workflow/skills/autopilot/sense.sh <name>` runs a sensor (`.autopilot/sensors/<name>.sh|.md` override, else shared `sensors/`): static JSON → `.autopilot/sense/<name>.json` minus Seen fps, prints `static <n>`; with an `.md` → `.out` + `llm`; sets `state.last.<name>`. `stack.sh` prints `node`/`uv`/`shell`. Test: `test/sense.test.sh`.
+- #21 b: scout.md keeps only role/format/filters and loads `sensors/<name>.md`; page/analytics moved to `sensors/*.md`; SKILL.md config defaults list 10 sensors + `models`, step 4 runs `sense.sh` first, new arg `sense <name>`.
+- #21 c: `due.sh` prints due sensors (cooldowns, yield multiplier, URL gating for page/live, only sensors that have a file). Test: `test/due.test.sh`.
+- #21 d: `autopilot.sh` sense lane: before each work tick, first due sensor when a slot is free and usage is under cap; `static 0` costs no LLM; else `claude -p "/autopilot sense <name>"` capped by `SENSE_BUDGET` (0.5). Test: `test/wire.test.sh`.
+
 ## 2026-11-19
 
 - #14 b: `reorder.sh` note op passes the note line to awk via `ENVIRON["NOTE_LINE"]` instead of `awk -v`, so `\n`/`\t`/`\\` in note text stay literal in `## Inbox`. Test: `test/reorder.test.sh` (`note keeps backslashes literally`).

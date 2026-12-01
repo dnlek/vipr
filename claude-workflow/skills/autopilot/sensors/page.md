@@ -1,0 +1,1 @@
+Needs URL (none → `[]`). Playwright: load at 1280 and 375; console errors, failed requests (4xx/5xx), horizontal overflow (`document.documentElement.scrollWidth > innerWidth`), missing `<title>`/meta description/h1, images without alt. Screenshots → `.autopilot/shots/scout/`. Layout/contrast/overflow → kind `design`, tag `design`.

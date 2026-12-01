@@ -23,6 +23,29 @@ chmod +x bin/claude
 echo '{}' > .autopilot/usage.json
 PATH="$T/bin:$PATH" ONCE=1 ON_IDLE=quit BRANCH=current timeout 30 bash "$A" >/dev/null 2>&1
 [ "$(jq -c . .autopilot/slots.json 2>/dev/null)" = '[]' ]; ok $? "slots.json is [] after tick exit"
+# sense lane: stub claude/due.sh/sense.sh in a copy of the skill dir; one sense call per pass
+cp -r "$(dirname "$A")" "$T/skill"; A2="$T/skill/autopilot.sh"
+git init -q -b main . 2>/dev/null  # loop refuses detached/no branch
+export CALLS="$T/calls"
+cat > bin/claude <<'C'
+#!/usr/bin/env bash
+printf '%s\n' "$2" >> "$CALLS"
+C
+sense_case() {  # $1 due output, $2 sense.sh output, $3 usage.json -> prints sense claude calls
+  : > "$CALLS"
+  printf '#!/usr/bin/env bash\n%s\n' "printf '%s' '$1'" > "$T/skill/due.sh"
+  printf '#!/usr/bin/env bash\necho "$1" >> "%s/sensed"\necho "%s"\n' "$T" "$2" > "$T/skill/sense.sh"
+  echo "$3" > .autopilot/usage.json; rm -f "$T/sensed" .autopilot/slots.json
+  PLAIN=1 PATH="$T/bin:$PATH" ONCE=1 ON_IDLE=quit BRANCH=current timeout 30 bash "$A2" >"$T/run.log" 2>&1
+  grep -c '^/autopilot sense' "$CALLS"
+}
+[ "$(sense_case code 'static 0' '{}')" = 0 ]; ok $? "sense: static 0 -> no claude call"
+[ "$(cat "$T/sensed")" = code ]; ok $? "sense: sense.sh got the due name"
+[ "$(sense_case code llm '{}')" = 1 ] && grep -qx '/autopilot sense code' "$CALLS"; ok $? "sense: llm -> one /autopilot sense code"
+[ "$(sense_case 'code
+page' 'static 2' '{}')" = 1 ]; ok $? "sense: two due -> only the first, one call"
+[ "$(sense_case '' llm '{}')" = 0 ] && [ ! -e "$T/sensed" ]; ok $? "sense: nothing due -> none"
+[ "$(sense_case code llm "{\"five_hour\":{\"utilization\":0.99,\"resetsAt\":$(( $(date +%s) + 3600 ))}}")" = 0 ]; ok $? "sense: usage over cap -> none"
 P=$((20000 + RANDOM % 20000))
 bash "$A" ui --port "$P" > ui.out 2>&1 & UP=$!
 for _ in $(seq 20); do grep -q 'key=' ui.out && break; sleep 0.3; done
