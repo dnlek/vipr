@@ -85,4 +85,31 @@ printf '# todo\n\n## Plan\n\n## Review\n' >todo.md
 jq -nc --arg t 'a\nb\\c' '{op:"note",text:$t}' >.autopilot/commands/edits.jsonl
 bash "$D/reorder.sh" >/dev/null
 grep -qF -- '- a\nb\\c (board, ' todo.md && sed -n '/^## Inbox/,/^## Review/p' todo.md | grep -qF 'a\nb\\c' && ok "note keeps backslashes literally" || { bad "note backslashes" ""; cat todo.md; }
+
+# form B: "## #N" headers, "- [ ] **a. Name**" bullets, multi-char letters, "#N b5" id form
+cat >todo.md <<'EOT'
+# todo
+
+## #11577 Alpha
+- [ ] **a. One** (S).
+- [ ] **b5. Two** (S).
+  Test: t2.
+- [~] **c. Three** (S; failed review). Left: x.
+  Test: t3.
+
+## #11578 Beta
+- [ ] **a. Four** (S).
+EOT
+rm -f .autopilot/edits-result.jsonl
+cat >.autopilot/commands/edits.jsonl <<'EOT'
+{"op":"skip","id":"#11577b5"}
+{"op":"move","id":"#11577 c","before":"#11577a"}
+{"op":"retry","id":"#11577 c"}
+{"op":"skip","id":"#11577b5"}
+{"op":"move","id":"#11577a","before":"#11578a"}
+EOT
+out=$(bash "$D/reorder.sh")
+[ "$out" = "4 applied, 1 rejected" ] && ok "form B ops counts" || bad "form B counts" "$out"
+exp=$(printf '%s\n' '# todo' '' '## #11577 Alpha' '- [ ] **c. Three** (S). Left: x.' '  Test: t3.' '- [ ] **a. One** (S).' '- [-] **b5. Two** (S).' '  Test: t2.' '' '## #11578 Beta' '- [ ] **a. Four** (S).')
+[ "$(cat todo.md)" = "$exp" ] && ok "form B skip/move/retry" || { bad "form B result" ""; diff <(echo "$exp") todo.md; }
 exit $fail

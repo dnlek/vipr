@@ -18,7 +18,8 @@ model: haiku
    - Change → edit the step text as given, delete the packet.
 5. Packets with `kind: design` aren't yours: leave them for `/design`. If no packets remain, `touch .autopilot/session.done` (autopilot.sh then closes this session and resumes ticks; skip when gates remain).
 6. **`starved` event** (hub: no runnable step, only blocked ones; event lists `<id> <name> [<kind>]`): `AskUserQuestion`, ≤4 candidates, one question each: "I'm going to work on <id> <name> (<why blocked>): ", options `Accept (Recommended)` / `Skip` / `Other…`. Skip ids already in `.autopilot/gates.later` (reuse it for Later; never delete). Outcomes:
-   - Accept → gated: append `approved <date>` to the step in todo.md; failed-review / needs-user: run the `/unblock` flow for that step.
+   - Accept → gated (not precondition): append `approved <date>` to the step in todo.md; failed-review / needs-user: run the `/unblock` flow for that step.
+  - Blocked why starts `gated (precondition:` → `AskUserQuestion` "Is <precondition> done?", options `Done (Recommended)` / `Not yet` / `Skip`. Done → append `precondition met <date>` to the step in todo.md; Not yet → leave it; Skip → `[~] skipped <date>`.
    - Skip → mark `[~] skipped <date>`.
    - Other → edit the step per the user's text (step stays unapproved unless the text says so).
    Then always `touch .autopilot/WAKE` (every option, incl. Skip/Other) so the next tick re-picks.

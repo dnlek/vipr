@@ -54,4 +54,10 @@ echo '{"id":"#1a","result":"review"}' > .autopilot/outcomes.jsonl
 mk e; echo "#1" > .autopilot/ready.later
 [ -z "$(bash "$D/ready.sh")" ] && ok "id in ready.later is skipped" || bad "ready.later" "nonempty"
 
+mk f   # form B: ## #N header, "- [x] **a. Name**" steps
+printf '# todo\n## #11577 — Form B thing\n- [x] **a. A** (S)\n  Test: `t/b.sh` passes.\n- [x] **b. B** (S)\n## #11578 — Other\n- [ ] **a. A** (S)\n  Test: nope\n' > todo.md
+out=$(bash "$D/ready.sh")
+[ "$out" = "ready to test #11577 Form B thing: \`t/b.sh\` passes." ] && ok "form B test line" || bad "form B test line" "$out"
+[ -z "$(bash "$D/ready.sh")" ] && ok "form B announced once" || bad "form B once" "nonempty"
+
 exit $fail

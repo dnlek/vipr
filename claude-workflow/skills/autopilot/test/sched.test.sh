@@ -46,6 +46,32 @@ mkdir -p .autopilot/gates; printf -- '---\nkind: permission\n---\n' > .autopilot
 chk "permission packet -> not picked" "$(pick '#11 j' '#1 a')" '#1 a'
 rm .autopilot/gates/11-j.md
 chk "packet removed -> picked" "$(pick '#11 j' '#1 a')" '#11 j,#1 a'
+# form B (bullet steps), letters with digits
+mkdir -p fb && ( cd fb
+cat > todo.md <<'M'
+## #5 — b
+- [ ] **a. A** (S; sonnet). Files: `src/a.sh`.
+- [ ] **b5. B** (S; sonnet).
+  Files: `src/b.sh`.
+- [ ] **c. C** (S; sonnet). Files: `src/a.sh`.
+M
+chk "form B: disjoint + clash" "$(st '#5 a' '#5 c' '#5 b5' | bash "$D/sched.sh" | paste -sd, -)" '#5 a,#5 b5'
+R='[{"id":"t1","desc":"x: #5 b5 go"}]'
+chk "form B: running b5 occupies" "$(RUN=$R; st '#5 b5' '#5 a' | RUN=$R bash "$D/sched.sh" | paste -sd, -)" '#5 a' ) 
+# inferred Files from backticked paths
+mkdir -p fi/src && ( cd fi; touch src/a.ts src/b.ts
+cat > todo.md <<'M'
+## #7 — i
+   a. [ ] **A** (S). Edit `src/a.ts` and run `npm test`.
+   b. [ ] **B** (S). Look at `src/b.ts:12`.
+   c. [ ] **C** (S). Only `npm test`.
+   d. [ ] **D** (S). Also `./src/a.ts`.
+M
+chk "inferred: a+b together" "$(st '#7 a' '#7 b' '#7 c' | bash "$D/sched.sh" | paste -sd, -)" '#7 a,#7 b'
+chk "inferred: none alone" "$(st '#7 c' '#7 a' | bash "$D/sched.sh" | paste -sd, -)" '#7 c'
+chk "inferred: same path clashes" "$(st '#7 a' '#7 d' | bash "$D/sched.sh" | paste -sd, -)" '#7 a' )
+# bare stdin (</dev/null) -> runs state.sh
+o=$(cd fi && bash "$D/sched.sh" </dev/null); [ -n "$o" ] && ok "empty stdin runs state.sh" || bad "empty stdin runs state.sh" "no picks"
 # starved.sh: 4 slots, 1 picked, blocked = 2 gated (#1 g2 unlocks 2) + 1 failed review
 sv() { jq -nc --argjson r "${RUN:-[]}" '{slots:4,running:$r,usage:{five:{pct:1,cap:80},week:{pct:1,cap:85}},
   queue:[{id:"#1 d",name:"n",meta:"S"}],

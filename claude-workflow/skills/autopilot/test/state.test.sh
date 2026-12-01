@@ -46,4 +46,37 @@ PATH="$D/nobin:$PATH" bash "$S" | jq -e '.picked==[]' >/dev/null
 rm .autopilot/picked.json; PATH="$D/bin:$PATH" bash "$S" | jq -e '.picked==[] and (.queue|map(.id)|index("#1 a"))' >/dev/null
 sed -i 's/\*\*Runnable\*\* (S; sonnet)/**Runnable** (approved 2026-11-19) (S; sonnet)/' todo.md
 bash "$S" | jq -e '[.queue[]|select(.id=="#1 a")|.name]==["Runnable"]' >/dev/null
+# new-format fixture + precondition gate + #24 blocked reasons
+F=$(mktemp -d); (cd "$F"; mkdir -p .autopilot
+cat > todo.md <<'T'
+## #11577 Pack
+- [x] **a. Done one** (M; done 2026-11-19)
+- [ ] **b5. Runnable** (S; sonnet)
+- [ ] **c. Waiter** (S; sonnet; needs b5, d)
+- [ ] **d. Gated** (S; needs user)
+- [ ] **e. Topup** (M; sonnet; approved 2026-11-19: Daniel tops up OpenRouter, check limit_remaining first, stop if lower)
+- [ ] **f. Met** (M; sonnet; approved 2026-11-19: Daniel tops up OpenRouter, check limit_remaining first, stop if lower; precondition met 2026-11-30)
+- [ ] **g. Free** (S; sonnet; needs a top-up)
+- [ ] **h. Plain** (S; sonnet; approved 2026-11-19; OpenRouter)
+   - **(note) 1c. x**
+## #2 Rules
+- [ ] **a. Dated** (S; sonnet) run on or after 2026-12-01
+- [ ] **b. Inl** (S; inline)
+- [ ] **c. Hum** (S; sonnet; approved 2026-11-19) human step: owner posts
+- [ ] **d. Plain** (S; sonnet)
+T
+STATE_TODAY=2026-11-30 bash "$S" | jq -e '
+ (.done|map(.id)|index("#11577 a")!=null)
+ and ([.queue[]|select(.id|startswith("#11577"))|.id]==["#11577 b5","#11577 f","#11577 h"])
+ and ([.blocked[]|select(.id|startswith("#11577"))|{(.id):.why}]|add|
+   .["#11577 c"]=="waits on b5" and .["#11577 d"]=="gated (needs approval)"
+   and (.["#11577 e"]|startswith("gated (precondition:")) and (.["#11577 g"]|startswith("gated (precondition:")))
+ and ([.blocked[]|select(.id=="#2 a")|.why]==["not before 2026-12-01"])
+ and ([.blocked[]|select(.id=="#2 b")|.why]==["inline (run /next)"])
+ and ([.blocked[]|select(.id=="#2 c")|.why]==["gated (human)"])
+ and ([.queue[]|select(.id=="#2 d")]|length==1)' >/dev/null
+STATE_TODAY=2026-12-02 bash "$S" | jq -e '[.queue[]|select(.id=="#2 a")]|length==1' >/dev/null
+printf '000003a. [ ] **#174 — X** (M)\n   a. [ ] **S** (S; sonnet)\n' > todo.md
+bash "$S" | jq -e '[.queue[].id]==["#174 a"]' >/dev/null ) || { echo FAIL new-format; exit 1; }
+rm -rf "$F"
 echo PASS

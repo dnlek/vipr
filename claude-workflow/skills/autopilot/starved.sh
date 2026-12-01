@@ -9,7 +9,7 @@ picked=$(bash "$D/sched.sh" <<<"$s" | grep -c .)
 jq -r --argjson p "$picked" '
   (.slots-(.running|length)-$p) as $free | .blocked as $b |
   if $free<=0 then empty else
-  [$b[] | select(.why|startswith("waits on")|not)
+  [$b[] | select(.why|(startswith("waits on") or startswith("not before") or startswith("inline"))|not)
    | (.id|split(" ")) as $k
    | {id,name,kind:(if .why=="failed review" then "retry" elif (.why|startswith("gated")) then "approve" else "unblock" end),
       n:([$b[]|select((.id|split(" ")[0])==$k[0] and .why=="waits on "+$k[1])]|length)}]

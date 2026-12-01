@@ -7,27 +7,33 @@ last=$(tail -1 $A/live.log 2>/dev/null | cut -c1-120)
 pct() { jq -r --arg k "$1" --argjson n "$(date +%s)" '(.[$k] // {}) | if (.resetsAt // 0) > $n then ((.utilization // 0)*1000|floor/10) else 0 end' $A/usage.json 2>/dev/null || echo 0; }
 rec=""; q=0
 if [ -f todo.md ]; then
-rec=$(awk '
-  function flush(  i,n,w,j,why) {
+D="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+rec=$(awk -v today="${STATE_TODAY:-$(date +%F)}" -f "$D/todo.awk" -e '
+  function flush(  i,n,w,j,why,p,m,dep) {
     for (i=1;i<=ns;i++) {
       if (st[i]=="x") { printf "D\t%s %s\t%s\n", id, let[i], nm[i]; continue }
       if (st[i]=="-") continue
       why=""
       if (st[i]=="~") why="failed review"
       else {
-        n=split(nd[i],w,/[^a-z]+/)
-        for (j=1;j<=n;j++) if (w[j]!="" && length(w[j])==1 && (w[j] in done)==0 && w[j]!=let[i] && (w[j] in have)) why="waits on " w[j]
+        dep=needs(mf[i]); p=precond(tx[i])
+        n=split(dep,w," ")
+        for (j=1;j<=n;j++) if ((w[j] in done)==0 && w[j]!=let[i] && (w[j] in have)) { why="waits on " w[j]; break }
+        if (why=="" && match(tx[i], /(on or after|not before|dated|due( on)?|after) (20[0-9][0-9]-[0-9][0-9]-[0-9][0-9])/, m) && m[3] > today) why="not before " m[3]
+        if (why=="" && mf[i] ~ /(^|[^A-Za-z])inline([^A-Za-z]|$)/) why="inline (run /next)"
+        if (why=="" && tx[i] ~ /human step|human-tier|owner posts|owner runs|by hand/) why="gated (human)"
+        if (why=="" && p!="") why="gated (precondition: " p ")"
         if (why=="" && tx[i] ~ /needs user|[Aa]pproves|spends|OpenRouter|never_auto|(^|[^A-Za-z])([Pp]rod|R2|[Dd]eploy)([^A-Za-z]|$)/ && tx[i] !~ /approved 20/) why="gated (needs approval)"
+        if (why=="" && N_FREE!="") why="gated (needs: " substr(N_FREE,1,40) ")"
       }
       if (why=="") printf "Q\t%s %s\t%s\t%s\n", id, let[i], nm[i], md[i]; else printf "B\t%s %s\t%s\t%s\n", id, let[i], nm[i], why
     }
-    ns=0; delete done; delete have
+    ns=0; delete done; delete have; delete SEEN
   }
-  /^(## |[0-9]+\. )/ && /#[0-9]+/ { flush(); match($0,/#[0-9]+/); id=substr($0,RSTART,RLENGTH); next }
-  match($0,/^[ \t]*[a-z]\. \[.\] /) {
-    ns++; l=substr($0,RSTART,RLENGTH); sub(/^[ \t]*/,"",l); let[ns]=substr(l,1,1); st[ns]=substr(l,5,1)
-    t=substr($0,RLENGTH+1); tx[ns]=t; nm[ns]=t; sub(/^\*\*/,"",nm[ns]); sub(/\*\*.*/,"",nm[ns])
-    md[ns]="?"; if (match(t,/\([^)]*\)/)) { m=substr(t,RSTART+1,RLENGTH-2); md[ns]=m; if (match(m,/needs [^;)]*/)) nd[ns]=substr(m,RSTART+6,RLENGTH-6); sub(/;? *needs.*/,"",md[ns]) }
+  item($0) { flush(); id=I_ID; next }
+  step($0) {
+    ns++; let[ns]=S_LET; st[ns]=S_ST; t=S_TX; tx[ns]=t; nm[ns]=t; sub(/^\*\*/,"",nm[ns]); sub(/\*\*.*/,"",nm[ns])
+    md[ns]="?"; mf[ns]=""; if (match(t,/\([^)]*\)/)) { m=substr(t,RSTART+1,RLENGTH-2); mf[ns]=m; md[ns]=m; sub(/;? *needs.*/,"",md[ns]) }
     have[let[ns]]=1; if (st[ns]=="x") done[let[ns]]=1
   }
   END { flush() }' todo.md)

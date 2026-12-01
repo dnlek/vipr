@@ -6,13 +6,14 @@ A=.autopilot; E=$A/commands/edits.jsonl; R=$A/edits-result.jsonl
 [ -s "$E" ] || { echo "0 applied, 0 rejected"; exit 0; }
 [ -f todo.md ] || { echo "0 applied, 0 rejected"; exit 0; }
 ap=0; rj=0
-ITEM='^[0-9]+\. \[.\] \*\*#[0-9]+([^0-9]|$)'
+D=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); TA=$D/todo.awk
+SID='^#([0-9]+) ?([a-z][0-9]*)$'  # step id: #11577b5 or "#11577 b5"
 
 # awk program for moves. -v id,before,mode(item|step). Exit 2 + "ERR:<why>" on stderr when rejected.
 MOVE='
-function isitem(s) { return s ~ /^[0-9]+\. \[.\] \*\*#[0-9]+([^0-9]|$)/ }
-function key(s,  m) { if (mode=="item") { match(s,/#[0-9]+/); return substr(s,RSTART,RLENGTH) } match(s,/[a-z]\./); return substr(s,RSTART,1) }
-function isstep(s) { return s ~ /^[ \t]*[a-z]\. \[.\] / }
+function isitem(s) { return item(s) }
+function key(s) { if (mode=="item") { item(s); return I_ID } step(s); return S_LET }
+function isstep(s) { return step(s) }
 function die(w) { print "ERR:" w > "/dev/stderr"; exit 2 }
 { L[++n]=$0 }
 END {
@@ -48,17 +49,17 @@ END {
     } else print L[i]
   }
 }
-function key2(s,  m) { match(s,/#[0-9]+/); return substr(s,RSTART+1,RLENGTH-1) }
+function key2(s) { item(s); return substr(I_ID,2) }
 '
 
 # awk for skip/retry: -v letter,num,act. Edits the step line status.
 STEP='
-function isitem(s) { return s ~ /^[0-9]+\. \[.\] \*\*#[0-9]+([^0-9]|$)/ }
-{ if (isitem($0)) { match($0,/#[0-9]+/); cur=substr($0,RSTART+1,RLENGTH-1) }
-  else if (cur==num && !done && match($0,/^[ \t]*[a-z]\. \[.\] /)) {
-    st=substr($0,RSTART+RLENGTH-3,1); lt=substr($0,RSTART+RLENGTH-7,1)
-    if (lt==letter) {
-      done=1; pre=substr($0,1,RSTART+RLENGTH-4); post=substr($0,RSTART+RLENGTH-2)
+{ if (item($0)) cur=substr(I_ID,2)
+  else if (cur==num && !done && step($0)) {
+    st=S_ST
+    if (S_LET==letter) {
+      p=index($0,"[")+1  # first "[" is the status box in both forms
+      done=1; pre=substr($0,1,p-1); post=substr($0,p+1)
       if (act=="skip") $0=pre "-" post
       else { if (st!="~" && st!=" ") { print "ERR:step not retryable ([" st "])" > "/dev/stderr"; bad=1 }
              gsub(/ *; *failed review[^;)]*\)/,")",post); gsub(/ *\( *failed review[^;)]*\)/,"",post); gsub(/ *; *failed review/,"",post); sub(/ *failed review\.?$/,"",post); $0=pre " " post }
@@ -102,18 +103,18 @@ while IFS= read -r raw || [ -n "$raw" ]; do
         if [ -n "$base" ] && [ "$base" != "$(sha1sum todo.md | cut -c1-12)" ]; then stale=1; fi
         if [[ $id =~ ^#([0-9]+)$ && ( -z $before || $before =~ ^#[0-9]+$ ) ]]; then
           mode=item; num=""
-        elif [[ $id =~ ^#([0-9]+)([a-z])$ && ( -z $before || $before =~ ^#([0-9]+)([a-z])$ ) ]]; then
-          n1=${id#\#}; n1=${n1%?}; n2=$n1; [ -n "$before" ] && { n2=${before#\#}; n2=${n2%?}; }
+        elif [[ $id =~ $SID ]] && n1=${BASH_REMATCH[1]} && l1=${BASH_REMATCH[2]} && { [ -z "$before" ] || [[ $before =~ $SID ]]; }; then
+          n2=$n1; l2=""; [ -n "$before" ] && { n2=${BASH_REMATCH[1]}; l2=${BASH_REMATCH[2]}; }
           if [ "$n1" != "$n2" ]; then why="cross-item step move"; fi
-          mode=step; num=$n1; id=${id: -1}; before=${before: -1}
+          mode=step; num=$n1; id=$l1; before=$l2
         else why="bad id/before"; fi
         if [ -z "$why" ]; then
           ids=$id; bf=$before
-          err=$(awk -v mode=$mode -v id="$ids" -v before="$bf" -v num="$num" -v stale=$stale "$MOVE" todo.md 2>&1 >"$tmp") || why=${err#ERR:}
+          err=$(awk -f "$TA" -v mode=$mode -v id="$ids" -v before="$bf" -v num="$num" -v stale=$stale -e "$MOVE" todo.md 2>&1 >"$tmp") || why=${err#ERR:}
         fi ;;
       skip|retry)
-        if [[ $id =~ ^#([0-9]+)([a-z])$ ]]; then
-          err=$(awk -v num="${BASH_REMATCH[1]}" -v letter="${BASH_REMATCH[2]}" -v act="$kind" "$STEP" todo.md 2>&1 >"$tmp") || why=${err#ERR:}
+        if [[ $id =~ $SID ]]; then
+          err=$(awk -f "$TA" -v num="${BASH_REMATCH[1]}" -v letter="${BASH_REMATCH[2]}" -v act="$kind" -e "$STEP" todo.md 2>&1 >"$tmp") || why=${err#ERR:}
         else why="bad id"; fi ;;
       note)
         txt=$(jq -r '.text // ""' <<<"$op")

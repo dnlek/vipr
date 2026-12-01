@@ -3,12 +3,14 @@
 # announced "<id> test|ship" pairs are remembered in .autopilot/ready.seen.
 mkdir -p .autopilot; seen=.autopilot/ready.seen; touch "$seen"
 # per top-level item (fields split on \037, not tab: read collapses empty whitespace fields): N, done<TAB>title<TAB>tests joined<TAB>step letters (space-separated)
-items=$(awk '
+items=$(awk -f "$(dirname "${BASH_SOURCE[0]}")/todo.awk" -e '
   function flush() { if (n != "") printf "%s\037%d\037%s\037%s\037%s\n", n, (top || (steps != "" && !open)), title, tests, steps }
-  /^[0-9]+\. \[.\]/ { flush(); n = $1; sub(/\./, "", n); top = ($2 == "[x]"); open = 0; steps = ""; tests = ""
-    title = $0; sub(/^[^*]*\*\*/, "", title); sub(/\*\*.*/, "", title); sub(/^#[0-9]+ *[—-]+ */, "", title); next }
+  item($0) { flush(); n = substr(I_ID, 2); open = 0; steps = ""; tests = ""
+    if ($0 ~ /^#/) { top = 0; title = $0; sub(/^#+ .*#[0-9]+ *[—-]* */, "", title) }
+    else { top = ($2 == "[x]"); title = $0; sub(/^[^*]*\*\*/, "", title); sub(/\*\*.*/, "", title); sub(/^#[0-9]+ *[—-]+ */, "", title) }
+    next }
   /^#/ { flush(); n = ""; next }   # new section ends the item: trailing Test: lines must not leak
-  n != "" && /^   [a-z]\. \[.\]/ { steps = steps (steps == "" ? "" : " ") substr($1, 1, 1); if ($2 != "[x]") open = 1; next }
+  n != "" && step($0) { steps = steps (steps == "" ? "" : " ") S_LET; if (S_ST != "x") open = 1; next }
   n != "" && /^ +Test:/ { t = $0; sub(/^ +Test: */, "", t); tests = tests (tests == "" ? "" : " ") t }
   END { flush() }' todo.md 2>/dev/null)
 dirty=$(git status --porcelain -- . ':!.autopilot' 2>/dev/null)
