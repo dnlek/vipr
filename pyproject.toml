@@ -18,7 +18,10 @@ addopts = "-v"
 include = ["orchestrator*", "vipr*"]
 
 [dependency-groups]
-dev = ["pytest>=8.0"]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.17.6",
+]
 
 [tool.uv]
 package = true

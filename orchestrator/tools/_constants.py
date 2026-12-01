@@ -36,7 +36,7 @@ PLAN_TOOLS = [
     "search_repo",
     "search_file",
 ]
-# Read-heavy tools for `lopr ask` / Q&A (no tests/linter/run_command)
+# Read-heavy tools for `vipr ask` / Q&A (no tests/linter/run_command)
 ASK_TOOLS = [
     "repo_map",
     "get_chunk_text",

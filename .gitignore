@@ -3,5 +3,7 @@ reviews/
 __pycache__/
 orchestrator/__pycache__/
 vipr.egg-info/
-lopr.egg-info/
 .vipr/
+# local runtime state (not published)
+.autopilot/
+.superpowers/

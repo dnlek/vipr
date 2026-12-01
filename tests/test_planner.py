@@ -41,7 +41,7 @@ class TestAsStrList(unittest.TestCase):
 class TestParsePlan(unittest.TestCase):
     def setUp(self):
         self._orig_work_dir = config.WORK_DIR
-        config.WORK_DIR = Path("/nonexistent_lopr_test_dir")
+        config.WORK_DIR = Path("/nonexistent_vipr_test_dir")
 
     def tearDown(self):
         config.WORK_DIR = self._orig_work_dir
@@ -158,7 +158,7 @@ class TestPlanTask(unittest.TestCase):
         self._orig_model = config.MODEL
         self._orig_work_dir = config.WORK_DIR
         self._orig_agent_tools = config.AGENT_TOOLS_ENABLED
-        config.WORK_DIR = Path("/nonexistent_lopr_test_dir")
+        config.WORK_DIR = Path("/nonexistent_vipr_test_dir")
         config.AGENT_TOOLS_ENABLED = False
 
     def tearDown(self):

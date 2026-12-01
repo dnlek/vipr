@@ -39,7 +39,7 @@ def main_legacy(argv=None):
 
 
 def _add_orchestrator_shared_arguments(parser: argparse.ArgumentParser) -> None:
-    """Flags shared by main ``lopr`` and ``lopr ask``."""
+    """Flags shared by main ``vipr`` and ``vipr ask``."""
     from orchestrator.config import (
         AGENT_MAX_ROUNDS,
         DEFAULT_MAX_CYCLES,
@@ -203,13 +203,13 @@ Scoring: each reviewer gives 0-10 (0=no issues, 10=critical).
 PR approved when mean per-reviewer score <= --threshold (default 3.0).
 
 Debug one agent tool (short output on stdout):
-  lopr tool TOOL_NAME --help
-  lopr tool run_linter          # uses [cycle].tools or auto-detected lint from the repo
-  lopr tool run_tests           # same for tests
+  vipr tool TOOL_NAME --help
+  vipr tool run_linter          # uses [cycle].tools or auto-detected lint from the repo
+  vipr tool run_tests           # same for tests
 
 Q&A (answer printed to stdout):
-  lopr ask how does logging work in this repo
-  lopr ask --tasks questions.json
+  vipr ask how does logging work in this repo
+  vipr ask --tasks questions.json
         """,
     )
     _add_orchestrator_shared_arguments(parser)
@@ -225,22 +225,22 @@ Q&A (answer printed to stdout):
 
 def build_ask_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="lopr ask",
+        prog="vipr ask",
         description=(
             "Answer questions about the repository using read/search tools; "
             "prints the model answer to stdout."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
-Task source (same as main lopr):
+Task source (same as main vipr):
   WORDS …          one inline question
   --tasks FILE     one answer per task in the JSON file
   (neither)        fetch GitHub issues (unless --no-gh)
 
 Examples:
-  lopr ask what CLI flags exist
-  lopr ask --model llama3.2 --work-dir ~/proj how is logging configured
-  lopr ask --tasks my-questions.json --only id1 id2
+  vipr ask what CLI flags exist
+  vipr ask --model llama3.2 --work-dir ~/proj how is logging configured
+  vipr ask --tasks my-questions.json --only id1 id2
         """,
     )
     _add_orchestrator_shared_arguments(parser)
@@ -303,7 +303,7 @@ def main_tool(argv: list[str]) -> None:
     from orchestrator.tools.registry import TOOL_REGISTRY
 
     parser = argparse.ArgumentParser(
-        prog="lopr tool",
+        prog="vipr tool",
         description=(
             "Run one orchestrator agent tool and print its string result. "
             "Reads .vipr.toml in --work-dir for cycle tools and allow_run_command. "
@@ -440,7 +440,7 @@ def parse_ask_args(argv: list[str] | None = None) -> OrchestratorCliConfig:
     has_tasks = ns.tasks is not None
     if not has_question and not has_tasks and ns.no_gh:
         print(
-            "lopr ask: give question WORDS, or --tasks FILE, or omit --no-gh for GitHub issues.",
+            "vipr ask: give question WORDS, or --tasks FILE, or omit --no-gh for GitHub issues.",
             file=sys.stderr,
         )
         sys.exit(2)
@@ -457,7 +457,7 @@ def parse_ask_args(argv: list[str] | None = None) -> OrchestratorCliConfig:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Console script entry: orchestrator run, or ``lopr tool …`` for debugging."""
+    """Console script entry: orchestrator run, or ``vipr tool …`` for debugging."""
     argv_list = list(sys.argv[1:] if argv is None else argv)
     if argv_list and argv_list[0] == "tool":
         main_tool(argv_list[1:])

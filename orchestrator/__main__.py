@@ -32,7 +32,7 @@ from .executor import (
 from .github import (
     detect_github_owner_repo,
     fetch_github_issues,
-    find_open_lopr_prs,
+    find_open_vipr_prs,
     format_cycle_summary_comment,
     format_review_comment,
     gh_create_or_get_pr,
@@ -1236,20 +1236,20 @@ def _resume_pr_fix_cycle(pr: dict, base_branch: str) -> None:
 
 def resume_open_prs(base_branch: str) -> bool:
     """
-    Check for open lopr PRs from previous runs and prompt the user for each.
+    Check for open vipr PRs from previous runs and prompt the user for each.
 
     - PRs with human comments  → offer to run a fix cycle addressing them.
     - PRs without comments     → offer to merge, skip, or exit.
 
-    Returns True if the user chose to exit lopr.
+    Returns True if the user chose to exit vipr.
     """
     if not github_configured() or not _is_interactive():
         return False
 
-    log.info("Checking for open lopr PR(s) from previous runs...")
-    open_prs = find_open_lopr_prs()
+    log.info("Checking for open vipr PR(s) from previous runs...")
+    open_prs = find_open_vipr_prs()
     if not open_prs:
-        log.info("No open lopr PR(s) found.")
+        log.info("No open vipr PR(s) found.")
         return False
 
     # Fetch and count human comments for each PR upfront
@@ -1261,7 +1261,7 @@ def resume_open_prs(base_branch: str) -> bool:
 
     width = 62
     print(f"\n{'=' * width}")
-    print("OPEN LOPR PR(S) FROM PREVIOUS RUN(S)")
+    print("OPEN VIPR PR(S) FROM PREVIOUS RUN(S)")
     print(f"{'=' * width}")
     for p in enriched:
         note = f"{p['_n_comments']} human comment(s)" if p["_n_comments"] else "no human comments"
@@ -1544,7 +1544,7 @@ def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
 
     width = 62
     print(f"\n{'='*width}")
-    print("LOPR RUN COMPLETE")
+    print("VIPR RUN COMPLETE")
     print(f"{'='*width}")
     for r in results:
         icon = "✓" if r.get("good_to_go") else "✗"

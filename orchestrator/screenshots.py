@@ -30,7 +30,7 @@ def run_playwright_screenshots(cfg: dict, perspective: dict, cycle: int) -> list
     routes = pw_config.get("routes", ["/"])
 
     screenshots = []
-    temp_dir = tempfile.mkdtemp(prefix="lopr-screenshots-")
+    temp_dir = tempfile.mkdtemp(prefix="vipr-screenshots-")
 
     proc = None
     if start_cmd:

@@ -181,8 +181,8 @@ def gh_fetch_pr_comments(pr_number: int) -> str:
     return "\n\n---\n\n".join(parts)
 
 
-# Patterns that identify lopr-generated bot comments (not human feedback)
-_LOPR_BOT_MARKERS = [
+# Patterns that identify vipr-generated bot comments (not human feedback)
+_VIPR_BOT_MARKERS = [
     "**Score:**",
     "**Verdict:**",
     "Automated by VIPR orchestrator",
@@ -195,8 +195,8 @@ _LOPR_BOT_MARKERS = [
 ]
 
 
-def find_open_lopr_prs() -> list[dict]:
-    """Return open PRs whose head branch was created by lopr (starts with 'task/')."""
+def find_open_vipr_prs() -> list[dict]:
+    """Return open PRs whose head branch was created by vipr (starts with 'task/')."""
     if not github_configured():
         return []
     repo_flag = ["--repo", f"{config.GITHUB_OWNER}/{config.GITHUB_REPO}"]
@@ -218,7 +218,7 @@ def find_open_lopr_prs() -> list[dict]:
 
 def gh_fetch_human_comments(pr_number: int) -> str:
     """
-    Fetch PR comments, filtering out lopr-generated bot content.
+    Fetch PR comments, filtering out vipr-generated bot content.
     Returns only genuine human feedback as a combined string.
     """
     all_text = gh_fetch_pr_comments(pr_number)
@@ -227,7 +227,7 @@ def gh_fetch_human_comments(pr_number: int) -> str:
     parts = all_text.split("\n\n---\n\n")
     human_parts = [
         p for p in parts
-        if not any(marker in p for marker in _LOPR_BOT_MARKERS)
+        if not any(marker in p for marker in _VIPR_BOT_MARKERS)
     ]
     return "\n\n---\n\n".join(human_parts)
 

@@ -276,6 +276,26 @@
    c. [x] **Remove identical if/else in reorder.sh** (S; haiku; done 2026-11-19, CHANGELOG; reorder.test.sh 9 ok, 0 fail, bash -n ok): `reorder.sh:107` both arms are `ids=$id; bf=$before`; collapse to one assignment. src:code fp:reorder-identical-if-arms conf:0.9. Files: `claude-workflow/skills/autopilot/reorder.sh`.
       Test: `bash -n reorder.sh` + reorder.test.sh pass. Done when: pass.
 
+15. [ ] **#15 — Real retrieval for the PR agent (doc_retrieve is a stub)** (M; 2026-12-01; Daniel: ML depth for CV). `orchestrator/llm.py:34` `doc_retrieve()` returns all project docs; `orchestrator/chunking.py` already builds AST/markdown chunks with tiktoken but nothing indexes them. Steps:
+   a. [ ] **Index** (M; sonnet): embed `build_chunk_specs()` chunks with a local Ollama embedding model (e.g. `nomic-embed-text`), store in a SQLite file under `.vipr/` keyed by content hash (rebuild only changed chunks). Files: `orchestrator/index.py` (new), `orchestrator/llm.py`.
+   b. [ ] **Hybrid query** (S; sonnet; needs a): BM25 + cosine fused with reciprocal rank fusion; `doc_retrieve(query)` returns top-k chunks with file:line headers, falling back to today's behaviour when no index exists.
+   c. [ ] **Measure** (S; needs b): on 10 past issues, compare review score and tokens with full-docs context vs retrieved context.
+      Test: `uv run pytest` passes; new tests for index rebuild-on-change and fusion order. Done when: (c) numbers in CHANGELOG.
+16. [ ] **#16 — Vision UI check: screenshots judged by a vision model** (M; 2026-12-01; Daniel). `reviewer.py:76` already captures Playwright screenshots but only links them. Steps:
+   a. [ ] **Vision review** (M; sonnet): send before/after screenshots + the issue text to a vision-language model (local `qwen2.5-vl` / `llava` via Ollama, or a hosted one by role config in `llm_roles.py`); it returns a JSON verdict (issue visibly fixed? regressions?) that feeds the review score.
+   b. [ ] **Browser agent repro (stretch)** (L; opus; needs a): for UI issues, an agent drives Playwright from screenshots (click/type actions) to reproduce the bug before fixing.
+      Test: fixture with a visibly broken button → verdict "not fixed"; fixed version → "fixed". Done when: pass.
+17. [ ] **#17 — Constrained decoding for local models** (S; 2026-12-01; Daniel). `orchestrator/llm_parsing.py` strips thinking tags and regex-extracts JSON. Pass a JSON schema to Ollama's `format` parameter (structured outputs) for planner/reviewer responses; keep the extractor as fallback for providers without it. Measure parse-failure rate before/after over one run.
+      Test: unit tests for schema'd planner + reviewer calls with a fake provider. Done when: failure rate reported, extractor only hit on fallback providers.
+18. [ ] **#18 — Context engineering for long agent loops** (M; 2026-12-01; Daniel). `orchestrator/agent_loop.py` keeps every tool result in the message list. Add: (a) truncate/summarize tool outputs over N tokens, keeping file:line refs; (b) a running structured scratchpad (goal, facts, files, open questions) replacing old rounds once the loop passes a token budget; (c) the repo map (`repo_map.py`) injected once at start instead of re-read. Measure rounds, tokens and review score on 10 issues.
+      Done when: tokens drop with no score loss, else revert.
+19. [ ] **#19 — Prepare vipr for public release** (S; 2026-12-01; Daniel; needs user: final go/no-go). Steps:
+   a. [ ] **Hygiene** (S; haiku): untrack `.superpowers/brainstorm/.last-token` and add `.superpowers/` to `.gitignore`; scan full history with `gitleaks detect` (or trufflehog) and fix anything found before publishing (history rewrite if needed); remove `__pycache__`, `vipr.egg-info`, `tasks.json` from git if tracked.
+   b. [ ] **Naming + README** (S; sonnet): one name everywhere (README says "Viper" and `lopr`, package is `vipr`); README: what it does, a demo GIF/asciinema of one issue → PR, architecture diagram (planner → agent loop → reviewers → session branch), quick start that works on a fresh clone.
+   c. [ ] **License + CI** (S; haiku): MIT or Apache-2.0 `LICENSE`; GitHub Action running `uv run pytest`.
+   d. [ ] **Split out claude-workflow?** (needs user): decide whether `claude-workflow/` (autopilot skills) ships in this repo or its own.
+      Done when: fresh clone → quick start works; gitleaks clean; then `gh repo edit dnlek/vipr --visibility public` (owner runs it).
+
 ## Review
 
 - [x] **#2c** tick uses picker (uncommitted; autopilot.sh also holds older hub hunks). Reviewer 6, conf 0.4: missing `ONCE=1` fixture test (2 disjoint + 1 clashing → 2 launched; failing step re-planned). Wiring checked by grep (`autopilot.sh:126-128`), `sched.test.sh` 10/10. Approve to commit, or ask for the fixture test first. `/approve` or `[skip]`.

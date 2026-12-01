@@ -38,8 +38,8 @@ class GitHubClient:
 def setup_session(github: GitHubClient, base_branch: str, timestamp: str, no_git: bool = False) -> str:
     if no_git:
         logger.info("Skipping session setup (no_git=True)")
-        return f"lopr/session-{timestamp}"
-    session_branch = f"lopr/session-{timestamp}"
+        return f"vipr/session-{timestamp}"
+    session_branch = f"vipr/session-{timestamp}"
     github.create_branch(base_branch, session_branch)
     return session_branch
 
@@ -49,7 +49,7 @@ def finalize_session(
     session_branch: str,
     base_branch: str,
     tasks: list,
-    title_prefix: str = "lopr session",
+    title_prefix: str = "vipr session",
     no_git: bool = False,
 ) -> str:
     if no_git:
