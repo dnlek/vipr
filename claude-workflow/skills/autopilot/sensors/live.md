@@ -1,0 +1,7 @@
+Click-through tester, READ-ONLY. URL: `url` in `.autopilot/config.json`, else `.autopilot/ui.url`; none → `[]`. Playwright, 4 passes: widths 375 and 1280 x themes light and dark (`emulate_media` colorScheme). Per pass: snapshot, then click each link/button/tab once, max 25 interactions total (prefer distinct targets; skip repeats). After each click check: console errors, failed requests (4xx/5xx), horizontal overflow (`scrollWidth > innerWidth`), the clicked element still visible/reachable, page not blank (empty body text or no landmarks). Navigated away → go back to the start URL.
+
+Never mutate: no POST, no typing, no form submit, no auth. Skip (and don't hover-trigger) `form[method=post]` and `[type=submit]`, and on the autopilot UI every `button[data-a]` (wake/note/skip/retry/up/down all POST to `/wake` or `/edit`; `ui.py` do_POST) plus any element whose handler or action targets `/wake`, `/edit`, `/edits`. Only GET navigation and non-submitting UI toggles.
+
+Autopilot UI only (page has `#q-list`/`#b-list`): fetch `/state.json` (`evaluate`, GET) and compare its queue/blocked counts to the rendered `#n-next`, `#q-list` rows, `#n-blk`, `#b-list` rows; mismatch → kind `bug`.
+
+Screenshots of each failure → `.autopilot/shots/live/`. Re-run a failing step once: confidence 0.9 only if reproduced twice, else ≤0.6. Layout/overflow/contrast (incl. dark-only) → kind `design`, tag `design`; errors/blank/broken → kind `bug`. `page` stays the cheap load-only check; don't duplicate its meta/alt checks. Output per scout.md.

@@ -33,5 +33,5 @@ chk "ui.url dead" "$(run '{"last":{"code":"'$head'","analytics":"2026-11-30","de
 rm .autopilot/config.json .autopilot/ui.url; echo '{}' > .autopilot/state.json
 chk "no config" "$(bash "$d" | tr '\n' ' ')" "code ci self todo analytics deps "
 # sensor without .sh/.md -> never listed (would stay due forever)
-rm .autopilot/sensors/deps.sh; chk "no sensor file skipped" "$(run '{"last":{"code":"'$head'","analytics":"2026-11-30","deps":"2026-11-01"}}')" ""
+echo '{"sensors":{"ghost":"daily"}}' > .autopilot/config.json; chk "no sensor file skipped" "$(bash "$d" | tr '\n' ' ')" ""
 [ $f = 0 ] && echo "due.test OK"; exit $f

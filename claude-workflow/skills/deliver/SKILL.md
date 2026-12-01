@@ -11,6 +11,6 @@ model: haiku
 3. **Message** per commit, from the item's CHANGELOG entry:
    `<type>(<scope>): <summary> (#<id> <letters>)`, then 1–3 `- ` lines, then the attribution lines from the session's system reminder.
    type: feat, fix, refactor, perf, test, chore, or docs. Scope: the area name used in recent `git log --oneline -10`.
-4. **Push.** `git push`. If it's rejected, run `git pull --rebase` once and push again; if that conflicts, stop and report.
+4. **Push.** First run `bash ~/.claude/skills/autopilot/sensors/code.sh`; if the JSON array is non-empty, stop, show the findings, and don't push. Then `git push`. If it's rejected, run `git pull --rebase` once and push again; if that conflicts, stop and report.
 5. **Deploy** only when the argument says `deploy`: run `npm run deploy` piped through `grep -E "\[(OK|ERR|WARN)\]"`. If the CHANGELOG entry mentions the consumer, also run `npm run deploy:consumer`.
 6. **Output:** one line per commit (`hash subject`), `pushed`, and `deployed: <targets>` or `not deployed`.
