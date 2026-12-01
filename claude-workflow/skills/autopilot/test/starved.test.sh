@@ -31,6 +31,13 @@ st3() { local i; printf '{"slots":3,"running":[],"queue":[],"usage":{},"blocked"
 st3 1 2; eval "$blk"; st3 2 1; eval "$blk"; st3 1 2 3; eval "$blk"
 chk "(d) new ids only" "$(cnt)" 2
 
+# later expiry: yesterday reappears, today filtered, bare filtered
+for L in "#1 a $(date -d yesterday +%F)|(i) yesterday|2" "#1 a $(date +%F)|(j) today|1" "#1 a|(k) bare|1"; do
+  : > .autopilot/events.log; laststarved=; rm -f .autopilot/starved.seen; printf '%s\n' "${L%%|*}" > .autopilot/gates.later
+  st2() { printf '{"slots":3,"running":[],"queue":[],"usage":{},"blocked":[{"id":"#1 a","name":"alpha","why":"gated"},{"id":"#2 b","name":"beta","why":"needs user"}]}\n' > state.json; }; st2
+  eval "$blk"; n=${L#*|}; chk "later ${n%|*}" "$(grep -o 'starved ([0-9])' .autopilot/events.log)" "starved (${n##*|})"
+done
+rm -f .autopilot/gates.later
 eval "$(sed -n '/^reask() {/,/^}/p' "$src")"
 : > .autopilot/events.log; laststarved=; lastg=x; rm -f .autopilot/starved.seen .autopilot/asking .autopilot/reask.ts
 st3 1 2; eval "$blk"; touch .autopilot/reask.ts; REASK_SEC=1800 reask 1; eval "$blk"

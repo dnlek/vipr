@@ -2,7 +2,9 @@
 
 ## 2026-11-30
 
+- #27 a: single-loop guard (`autopilot.sh:155`) is skipped when `AP_RELOAD` is set, so the `exec`-reloaded loop (new `$$`, hub pid still in `loop.pid`) no longer refuses itself; it rewrites `loop.pid`. Without `AP_RELOAD` the refusal is unchanged. Tests: `test/singleloop.test.sh` (3, 4), `test/reload.test.sh`.
 - #26 a: `deliver.sh <id>` writes `.autopilot/gates/deliver-<id>.md` (kind: commit, one `message:` group per step with its `Files:`), runs `sensors/code.sh` first (findings → `deliver blocked`, no packet), never commits. Test: `test/deliver.test.sh`.
+- #25 c: `.autopilot/gates.later` entries are `<packet> <YYYY-MM-DD>` (approve Later writes today); the starved filter drops entries dated after `now - LATER_SEC` (default 86400), so yesterday's Later re-asks while today's and bare legacy names stay filtered; the gates-waiting filter reads the name only.
 - #25 b: starved event fires on ids not yet in `.autopilot/starved.seen` (reorder = no event; id leaves the file when it leaves the set); `reask()` (from `why_idle` on `nothing runnable` with >=1 gate) clears `laststarved`/`lastg` at most every `REASK_SEC` (1800), skipped while `.autopilot/asking` is fresh; hub_rules touch/rm `asking` around its question. Test: `starved.test.sh`.
 - #25 a: hub `idle:` events run the /approve (gates) or /unblock (needs-user, failed review) flow directly as an AskUserQuestion; hub never tells the user to run /approve, /unblock or /design; settings.json advice dropped from hub_rules. Test: `test/wire.test.sh`.
 - #23 e: `why_idle` wider net scans every backticked token on every denied/permission line through `perms.sh --text` (one classifier: runner, `command -v`, or script extension); word-before-"denied" fallback dropped, so `has been denied` and page paths give a `kind: needs user` packet, never a `Bash(<path> *)` rule. Tests: `test/whyidle.test.sh`.

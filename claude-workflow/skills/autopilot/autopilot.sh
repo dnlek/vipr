@@ -152,7 +152,7 @@ tasks_watch() {
 [ -n "$sub" ] && [ "$sub" != hub ] && exec claude -p "/autopilot $sub" --model "${MODEL:-haiku}" --permission-mode acceptEdits --allowedTools "$(tools)"
 mkdir -p .autopilot
 # single loop: live pid in loop.pid (kill -0, as hubline.sh) that is not us -> refuse
-op=$(cat .autopilot/loop.pid 2>/dev/null); [ -n "$op" ] && [ "$op" != "$$" ] && kill -0 "$op" 2>/dev/null && { ev "loop already running (pid $op)"; exit 0; }
+op=$(cat .autopilot/loop.pid 2>/dev/null); [ -z "${AP_RELOAD:-}" ] && [ -n "$op" ] && [ "$op" != "$$" ] && kill -0 "$op" 2>/dev/null && { ev "loop already running (pid $op)"; exit 0; }
 echo $$ > .autopilot/loop.pid
 rm_pid() { [ "$(cat .autopilot/loop.pid 2>/dev/null)" = "$$" ] && rm -f .autopilot/loop.pid; return 0; }; trap rm_pid EXIT
 # usage.json = latest rate_limit_event windows {five_hour,seven_day:{utilization,resetsAt}}; stale (reset passed) counts as 0
@@ -254,7 +254,7 @@ while [ ! -e .autopilot/STOP ]; do
   [ -n "${HUB:-}" ] && bash "$(dirname "$(readlink -f "$0")")/ready.sh" | while read -r l; do ev "$l"; done
   if [ -n "${HUB:-}" ] && [ -f "$sd/starved.sh" ]; then  # starved steps (<id>|<name>|<kind>|<unlocks N>); one event per distinct set, skip gates.later
     touch .autopilot/gates.later  # must exist: an empty first awk file with NR==FNR would swallow stdin
-    sl=$(bash "$sd/state.sh" 2>/dev/null | bash "$sd/starved.sh" 2>/dev/null | awk -F'|' 'FILENAME==ARGV[1]{l[$0]=1;next} !($1 in l)' .autopilot/gates.later -)
+    sl=$(bash "$sd/state.sh" 2>/dev/null | bash "$sd/starved.sh" 2>/dev/null | awk -F'|' -v c="$(date -d "-${LATER_SEC:-86400} sec" +%F)" 'FILENAME==ARGV[1]{k=$0;if(match(k,/ [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/)){d=substr(k,RSTART+1);k=substr(k,1,RSTART-1);if(d<=c)next}l[k]=1;next} !($1 in l)' .autopilot/gates.later -)
     st=$(printf '%s\n' "$sl" | awk -F'|' 'NF{printf "%s%s %s [%s]", (c++?"; ":""), $1,$2,$3}')
     ids=$(printf '%s\n' "$sl" | awk -F'|' 'NF{print $1}' | sort -u)
     # emit when an id not yet in starved.seen appears, or laststarved was cleared (reask); an id leaves seen when it leaves the set
@@ -273,7 +273,7 @@ while [ ! -e .autopilot/STOP ]; do
     why_idle "$raw" "$out" "${pk:-none}"
     case "${ON_IDLE:-ask}" in
       wait) if [ -n "${HUB:-}" ]; then  # tell the hub once per distinct gate set, then sleep until WAKE or IDLE_SLEEP
-              g=$(grep -H '^kind:' .autopilot/gates/*.md 2>/dev/null | sed 's#.*/##' | awk -F: 'NR==FNR{sub(/\.md$/,"");l[$0]=1;next} {n=$1;sub(/\.md$/,"",n)} !(n in l)' "$( [ -f .autopilot/gates.later ] && echo .autopilot/gates.later || echo /dev/null )" -)
+              g=$(grep -H '^kind:' .autopilot/gates/*.md 2>/dev/null | sed 's#.*/##' | awk -F: 'NR==FNR{sub(/ .*/,"");sub(/\.md$/,"");l[$0]=1;next} {n=$1;sub(/\.md$/,"",n)} !(n in l)' "$( [ -f .autopilot/gates.later ] && echo .autopilot/gates.later || echo /dev/null )" -)
               [ -n "$g" ] && [ "$g" != "${lastg:-}" ] && ev "gates waiting ($(printf '%s\n' "$g" | wc -l)): $(printf '%s' "$g" | tr '\n' ';') -> /approve now for non-design, ask /design (Design now / Later) for kind design"
               lastg=$g; wake_sleep "${IDLE_SLEEP:-900}"
             else sleep "${IDLE_SLEEP:-3600}"; fi ;;
