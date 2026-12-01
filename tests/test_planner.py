@@ -180,7 +180,9 @@ class TestPlanTask(unittest.TestCase):
 
         captured = {}
 
-        def fake_chat_json(messages, temperature=0.2, max_tokens=8192, tag="llm", model=None, **kwargs):
+        def fake_chat_json(
+            messages, temperature=0.2, max_tokens=8192, tag="llm", model=None, **kwargs
+        ):
             captured["model"] = model
             return {
                 "intent": "modify_code",
@@ -201,7 +203,9 @@ class TestPlanTask(unittest.TestCase):
 
         captured = {}
 
-        def fake_chat_json(messages, temperature=0.2, max_tokens=8192, tag="llm", model=None, **kwargs):
+        def fake_chat_json(
+            messages, temperature=0.2, max_tokens=8192, tag="llm", model=None, **kwargs
+        ):
             captured["model"] = model
             return {
                 "intent": "modify_code",

@@ -34,10 +34,12 @@ class TestPrerequisites:
         mock_result.returncode = 0
         mock_result.stdout = json.dumps({"state": "OPEN"})
 
-        with patch("orchestrator.load_prerequisites_config", return_value=config):
-            with patch("subprocess.run", return_value=mock_result):
-                result = orchestrator.check_prerequisites(task)
-                assert result == [123, 456]
+        with (
+            patch("orchestrator.load_prerequisites_config", return_value=config),
+            patch("subprocess.run", return_value=mock_result),
+        ):
+            result = orchestrator.check_prerequisites(task)
+            assert result == [123, 456]
 
     def test_check_prerequisites_from_task_text(self):
         """Test that prerequisite PRs are extracted from task text."""
@@ -53,11 +55,13 @@ class TestPrerequisites:
         mock_result.returncode = 0
         mock_result.stdout = json.dumps({"state": "OPEN"})
 
-        with patch("orchestrator.load_prerequisites_config", return_value=config):
-            with patch("subprocess.run", return_value=mock_result):
-                result = orchestrator.check_prerequisites(task)
-                assert 123 in result
-                assert 456 in result
+        with (
+            patch("orchestrator.load_prerequisites_config", return_value=config),
+            patch("subprocess.run", return_value=mock_result),
+        ):
+            result = orchestrator.check_prerequisites(task)
+            assert 123 in result
+            assert 456 in result
 
     def test_check_prerequisites_merged_prs_excluded(self):
         """Test that merged PRs are not included in unmerged list."""
@@ -78,10 +82,12 @@ class TestPrerequisites:
                 mock_result.stdout = json.dumps({"state": "OPEN"})
             return mock_result
 
-        with patch("orchestrator.load_prerequisites_config", return_value=config):
-            with patch("subprocess.run", side_effect=mock_run):
-                result = orchestrator.check_prerequisites(task)
-                assert result == [456]
+        with (
+            patch("orchestrator.load_prerequisites_config", return_value=config),
+            patch("subprocess.run", side_effect=mock_run),
+        ):
+            result = orchestrator.check_prerequisites(task)
+            assert result == [456]
 
     def test_format_prerequisite_comment(self):
         """Test formatting of prerequisite PR comment."""

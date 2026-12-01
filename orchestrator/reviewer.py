@@ -51,7 +51,9 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) 
     cycle_touched_py = cfg.get("cycle_touched_py") or []
     cycle_tool_str = ""
     if cycle_tool_results:
-        cycle_tool_str = "\n\nCYCLE TOOL RESULTS (executed before this review — treat as ground truth):\n"
+        cycle_tool_str = (
+            "\n\nCYCLE TOOL RESULTS (executed before this review — treat as ground truth):\n"
+        )
         for tr in cycle_tool_results:
             icon = "✅" if tr["exit_code"] == 0 else "❌"
             cycle_tool_str += f"\n{icon} **{tr['name']}** (exit {tr['exit_code']})\n"
@@ -159,7 +161,10 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) 
             retry_messages = [
                 *messages,
                 {"role": "assistant", "content": raw},
-                {"role": "user", "content": "Reply with ONLY the JSON object. Start with { end with }."},
+                {
+                    "role": "user",
+                    "content": "Reply with ONLY the JSON object. Start with { end with }.",
+                },
             ]
             raw2 = ollama_chat(
                 retry_messages,
@@ -175,7 +180,8 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) 
             if result is None:
                 best_raw = raw2 if (raw2 and raw2.strip()) else raw
                 log.warning(
-                    "Review [%s] parse failed after retry — extracting from plain text\npreview:\n%s",
+                    "Review [%s] parse failed after retry — extracting from plain text\n"
+                    "preview:\n%s",
                     perspective["name"],
                     preview_unparsed_response(best_raw, max_chars=2500),
                 )

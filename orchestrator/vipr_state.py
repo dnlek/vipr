@@ -18,6 +18,7 @@ Indexed paths:
 from __future__ import annotations
 
 import array
+import contextlib
 import hashlib
 import json
 import logging
@@ -877,10 +878,8 @@ ON CONFLICT(path) DO UPDATE SET
                     conn.commit()
                 except sqlite3.Error:
                     log.debug("vipr index: chunk cleanup after embed failure", exc_info=True)
-                    try:
+                    with contextlib.suppress(sqlite3.Error):
                         conn.rollback()
-                    except sqlite3.Error:
-                        pass
                 continue
 
             try:

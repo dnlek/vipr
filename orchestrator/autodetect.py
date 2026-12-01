@@ -67,7 +67,9 @@ class StackProfile:
                 "command": self._full(self.test_cmd),
                 "type": "test",
             }
-            timeout = next((t for k, t in _TOOL_TIMEOUTS.items() if self.test_cmd.startswith(k)), None)
+            timeout = next(
+                (t for k, t in _TOOL_TIMEOUTS.items() if self.test_cmd.startswith(k)), None
+            )
             if timeout:
                 entry["timeout"] = timeout
             tools.append(entry)
@@ -241,7 +243,11 @@ def _detect_python(path: Path, rel: str) -> StackProfile | None:
     lint_cmd = _python_lint(path, toml, rp)
 
     # Syntax check (fast, project-wide)
-    if toml.get("tool", {}).get("ruff") or (path / "ruff.toml").exists() or (path / ".ruff.toml").exists():
+    if (
+        toml.get("tool", {}).get("ruff")
+        or (path / "ruff.toml").exists()
+        or (path / ".ruff.toml").exists()
+    ):
         syntax_cmd = f"{rp}ruff check --select=E9,F821 ."
     else:
         syntax_cmd = f"{rp}python -m compileall -q ."

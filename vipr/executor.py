@@ -19,7 +19,7 @@ def run_tasks(config, tasks: list):
         # github = GitHubClient(repo="example/repo", token="...")
         # session_branch = setup_session(github, config.base_branch, timestamp, no_git=no_git)
         # config.session_branch = session_branch
-        logger.info(f"Session branch mode: {session_branch}")
+        logger.info("Session branch mode: %s", session_branch)
     else:
         logger.info("Isolated mode: each task targets base branch directly")
 
@@ -31,7 +31,7 @@ def run_tasks(config, tasks: list):
         else:
             base = config.session_branch
 
-        logger.info(f"Processing task {task.id} against {base}")
+        logger.info("Processing task %s against %s", task.id, base)
 
         # 1. Create task branch and PR
         # pr_url = github.create_pr(task_branch, base, f"Task {task.id}", "...")
@@ -41,18 +41,20 @@ def run_tasks(config, tasks: list):
         review_score = 0.9  # Placeholder
 
         if review_score >= config.review_threshold:
-            logger.info(f"Task {task.id} approved (score: {review_score})")
+            logger.info("Task %s approved (score: %s)", task.id, review_score)
 
             if config.isolated:
                 # Merge directly to base branch
                 # github.merge_pr(pr_number, merge_method="squash")
-                logger.info(f"Merged task {task.id} into {config.base_branch}")
+                logger.info("Merged task %s into %s", task.id, config.base_branch)
             else:
                 # Merge into session branch
-                # merge_task_into_session(github, task_branch, config.session_branch, squash=config.squash_merge)
-                logger.info(f"Merged task {task.id} into {config.session_branch}")
+                # merge_task_into_session(
+                #     github, task_branch, config.session_branch, squash=config.squash_merge
+                # )
+                logger.info("Merged task %s into %s", task.id, config.session_branch)
         else:
-            logger.warning(f"Task {task.id} failed review (score: {review_score})")
+            logger.warning("Task %s failed review (score: %s)", task.id, review_score)
 
     if not config.isolated and session_branch:
         # Create final session PR

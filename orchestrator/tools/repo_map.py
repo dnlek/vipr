@@ -20,7 +20,10 @@ ENTRY = {
         "ordered by keyword hit count then import rank."
     ),
     "params": {
-        "keyword": "optional substring — prioritize paths and files where it appears (case-insensitive)",
+        "keyword": (
+            "optional substring — prioritize paths and files where it appears "
+            "(case-insensitive)"
+        ),
     },
     "handler": run,
 }

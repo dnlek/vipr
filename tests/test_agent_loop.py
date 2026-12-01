@@ -86,7 +86,7 @@ class TestAgentLoop(unittest.TestCase):
         assert result["answer"] == "ok"
 
     def test_duplicate_tool_calls_skip_re_execution(self):
-        """Same get_code args: first two runs hit disk; third+ get synthetic hint (no extra reads)."""
+        """Same get_code args: first two runs hit disk; third+ get synthetic hint (no reads)."""
         config.AGENT_DUPLICATE_TOOL_STREAK_WARN = 3
         config.AGENT_DUPLICATE_TOOL_STREAK_ABORT = 20
         tool_call = json.dumps({"tool": "get_code", "args": {"path": "foo.py"}})
@@ -104,11 +104,13 @@ class TestAgentLoop(unittest.TestCase):
         config.AGENT_DUPLICATE_TOOL_STREAK_WARN = 3
         config.AGENT_DUPLICATE_TOOL_STREAK_ABORT = 4
         tool_call = json.dumps({"tool": "get_code", "args": {"path": "foo.py"}})
-        with patch("orchestrator.agent_loop.ollama_chat", return_value=tool_call):
-            with patch("orchestrator.agent_loop.execute_tool", return_value="B"):
-                result = run_agent_loop(
-                    [{"role": "user", "content": "x"}],
-                    work_dir=self.work_dir,
-                    max_rounds=20,
-                )
+        with (
+            patch("orchestrator.agent_loop.ollama_chat", return_value=tool_call),
+            patch("orchestrator.agent_loop.execute_tool", return_value="B"),
+        ):
+            result = run_agent_loop(
+                [{"role": "user", "content": "x"}],
+                work_dir=self.work_dir,
+                max_rounds=20,
+            )
         assert result is None

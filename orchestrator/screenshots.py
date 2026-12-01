@@ -1,8 +1,8 @@
 import base64
 import logging
-import os
 import subprocess
 import tempfile
+from pathlib import Path
 
 log = logging.getLogger(__name__)
 
@@ -56,10 +56,10 @@ def run_playwright_screenshots(cfg: dict, perspective: dict, cycle: int) -> list
                 try:
                     page.goto(url, wait_until="domcontentloaded", timeout=10000)
                     filename = f"{perspective['name']}-{route.replace('/', '_').strip('_')}.png"
-                    filepath = os.path.join(temp_dir, filename)
+                    filepath = Path(temp_dir) / filename
                     page.screenshot(path=filepath)
 
-                    with open(filepath, "rb") as f:
+                    with filepath.open("rb") as f:
                         img_data = base64.b64encode(f.read()).decode("utf-8")
                     data_uri = f"data:image/png;base64,{img_data}"
 

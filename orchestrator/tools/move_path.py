@@ -63,9 +63,10 @@ def run(args: dict, work_dir: Path, **_kwargs: object) -> str:
     # Destination must not point inside source when moving a tree (shutil.move handles)
     try:
         p_dst.relative_to(p_src)
-        return "Error: destination cannot be inside the source path"
     except ValueError:
         pass
+    else:
+        return "Error: destination cannot be inside the source path"
 
     p_dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(p_src), str(p_dst))

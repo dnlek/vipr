@@ -24,14 +24,7 @@ def _paths_from_unified_diff(patch: str) -> list[str]:
     """Collect repo-relative paths from ---/+++ headers (skip /dev/null)."""
     seen: dict[str, None] = {}
     for line in patch.splitlines():
-        if line.startswith("--- "):
-            raw = line[4:].strip()
-            if raw == "/dev/null":
-                continue
-            rel = _strip_git_path_prefix(raw)
-            if rel:
-                seen.setdefault(rel, None)
-        elif line.startswith("+++ "):
+        if line.startswith("--- ") or line.startswith("+++ "):
             raw = line[4:].strip()
             if raw == "/dev/null":
                 continue

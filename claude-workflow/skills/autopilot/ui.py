@@ -2,11 +2,20 @@
 """Autopilot web view. GET / -> ui.html, GET /state.json -> state command stdout (cached 1s).
 shortcut: python3 stdlib server, poll not SSE; upgrade if >1 viewer or <2s latency needed
 """
-import argparse, json, os, re, secrets, socket, subprocess, sys, time
+import argparse
+import contextlib
+import json
+import os
+import re
+import secrets
+import socket
+import subprocess
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = Path(__file__).absolute().parent
 KEY = secrets.token_urlsafe(16)
 cache = {"t": 0.0, "body": b"{}"}
 
@@ -88,7 +97,8 @@ def make_handler(cmd, cwd):
                 return self.send(403, b"forbidden", "text/plain")
             if u.path not in ("/edit", "/wake"):
                 return self.send(404, b"not found", "text/plain")
-            if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+            ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+            if ctype != "application/json":
                 return self.send(400, b"content-type must be application/json", "text/plain")
             try:
                 n = int(self.headers.get("Content-Length", "0"))
@@ -96,21 +106,21 @@ def make_handler(cmd, cwd):
                     raise ValueError
                 d = json.loads(self.rfile.read(n) or b"{}")
                 if not isinstance(d, dict):
-                    raise ValueError
-            except ValueError:
+                    raise TypeError
+            except (ValueError, TypeError):
                 return self.send(400, b"bad json", "text/plain")
-            ap = os.path.join(cwd, ".autopilot")
+            ap = Path(cwd) / ".autopilot"
             if u.path == "/wake":
-                os.makedirs(ap, exist_ok=True)
-                open(os.path.join(ap, "WAKE"), "a").close()
-                os.utime(os.path.join(ap, "WAKE"))
+                ap.mkdir(parents=True, exist_ok=True)
+                (ap / "WAKE").open("a").close()
+                os.utime(ap / "WAKE")
                 return self.send(200, b'{"ok":true}', "application/json")
             e = validate_edit(d)
             if e is None:
                 return self.send(400, b"bad edit", "text/plain")
-            os.makedirs(os.path.join(ap, "commands"), exist_ok=True)
+            (ap / "commands").mkdir(parents=True, exist_ok=True)
             e["ts"] = int(time.time())
-            with open(os.path.join(ap, "commands", "edits.jsonl"), "a") as f:
+            with (ap / "commands" / "edits.jsonl").open("a") as f:
                 f.write(json.dumps(e, separators=(",", ":")) + "\n")
             self.send(200, b'{"ok":true}', "application/json")
 
@@ -125,17 +135,15 @@ def make_handler(cmd, cwd):
             elif u.path == "/edits":
                 rows = []
                 try:
-                    with open(os.path.join(cwd, ".autopilot", "edits-result.jsonl")) as f:
+                    with (Path(cwd) / ".autopilot" / "edits-result.jsonl").open() as f:
                         for ln in f.read().splitlines()[-5:]:
-                            try:
+                            with contextlib.suppress(ValueError):
                                 rows.append(json.loads(ln))
-                            except ValueError:
-                                pass
                 except OSError:
                     pass
                 self.send(200, json.dumps(rows).encode(), "application/json", extra)
             elif u.path == "/":
-                with open(os.path.join(HERE, "ui.html"), "rb") as f:
+                with (HERE / "ui.html").open("rb") as f:
                     self.send(200, f.read(), "text/html; charset=utf-8", extra)
             else:
                 self.send(404, b"not found", "text/plain")
@@ -146,9 +154,9 @@ def make_handler(cmd, cwd):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8787)
-    ap.add_argument("--dir", default=os.getcwd())
+    ap.add_argument("--dir", default=str(Path.cwd()))
     a = ap.parse_args()
-    cmd = os.environ.get("STATE_CMD") or f"bash '{os.path.join(HERE, 'state.sh')}'"
+    cmd = os.environ.get("STATE_CMD") or f"bash '{HERE / 'state.sh'}'"
     port = a.port
     while True:
         try:
@@ -157,10 +165,8 @@ def main():
         except OSError:
             port += 1
     print(f"http://{socket.gethostname()}:{port}/?key={KEY}", flush=True)
-    try:
+    with contextlib.suppress(KeyboardInterrupt):
         srv.serve_forever()
-    except KeyboardInterrupt:
-        pass
 
 
 if __name__ == "__main__":

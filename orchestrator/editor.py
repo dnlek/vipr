@@ -28,9 +28,11 @@ def line_change_stats(before: str, after: str) -> tuple[int, int]:
 
 EDIT_RETRY_SYSTEM = """\
 You are a code editor. Search strings failed to match in their target files.
-For each failed edit, provide a corrected search string that is an EXACT verbatim substring of the file.
+For each failed edit, provide a corrected search string that is an EXACT verbatim substring \
+of the file.
 Return ONLY a JSON array:
-[{"path": "...", "search": "<exact verbatim text from file>", "replace": "<same replacement as before>"}]
+[{"path": "...", "search": "<exact verbatim text from file>", \
+"replace": "<same replacement as before>"}]
 The search value must appear literally in the file content shown."""
 
 EDIT_SPLIT_SYSTEM = """\
@@ -238,7 +240,9 @@ def _apply_exact(path: Path, search: str, replace: str) -> bool:
     if search not in content:
         return False
     if content.count(search) > 1:
-        log.warning("Search string appears %d times in %s — replacing first", content.count(search), path)
+        log.warning(
+            "Search string appears %d times in %s — replacing first", content.count(search), path
+        )
     path.write_text(content.replace(search, replace, 1), encoding="utf-8")
     return True
 
@@ -253,8 +257,8 @@ def _normalized_match(content: str, search: str) -> str | None:
     if n == 0:
         return None
 
-    norm_content = [norm(l) for l in content_lines]
-    norm_search = [norm(l) for l in search_lines]
+    norm_content = [norm(ln) for ln in content_lines]
+    norm_search = [norm(ln) for ln in search_lines]
 
     for i in range(len(content_lines) - n + 1):
         if norm_content[i : i + n] == norm_search:

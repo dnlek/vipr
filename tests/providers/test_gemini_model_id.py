@@ -12,4 +12,5 @@ def test_strips_models_prefix() -> None:
 
 
 def test_unknown_passthrough() -> None:
-    assert _normalize_gemini_model_id("gemini-2.5-pro-preview-03-25") == "gemini-2.5-pro-preview-03-25"
+    model_id = "gemini-2.5-pro-preview-03-25"
+    assert _normalize_gemini_model_id(model_id) == model_id

@@ -106,7 +106,9 @@ def _run(
         # blocking Python in waitpid.
         full_cmd = [USER_SHELL, "-i", "-c", shlex.join([cmd, *args])]
 
-    proc = subprocess.Popen(full_cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    proc = subprocess.Popen(
+        full_cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
     _current_proc = proc
     try:
         stdout, stderr = proc.communicate()
@@ -271,7 +273,9 @@ def failures_have_actionable_output(failures: list[dict]) -> bool:
 def filter_gitignored(files: list[dict]) -> list[dict]:
     kept = []
     for f in files:
-        r = _run(config.GIT_CMD, ["check-ignore", "-q", f["path"]], cwd=config.WORK_DIR, check=False)
+        r = _run(
+            config.GIT_CMD, ["check-ignore", "-q", f["path"]], cwd=config.WORK_DIR, check=False
+        )
         if r.returncode == 0:
             log.warning("Skipping git-ignored path from LLM output: %s", f["path"])
         else:

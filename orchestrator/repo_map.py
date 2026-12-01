@@ -28,7 +28,9 @@ def _keyword_path_hits(rel_path: str, keyword: str) -> int:
     return _count_ci(rel_path.replace("\\", "/"), keyword)
 
 
-def _keyword_content_hits(work_dir: Path, rel_path: str, keyword: str, max_bytes: int = 262_144) -> int:
+def _keyword_content_hits(
+    work_dir: Path, rel_path: str, keyword: str, max_bytes: int = 262_144
+) -> int:
     p = work_dir / rel_path
     if not p.is_file():
         return 0
@@ -70,7 +72,7 @@ def _not_noise(rel_path: str) -> bool:
 
 
 def _build_module_index(py_files: list[str]) -> dict[str, str]:
-    """Map importable dotted module names to relative paths (last registration wins on collision)."""
+    """Map importable dotted module names to relative paths (last wins on collision)."""
     module_to_path: dict[str, str] = {}
     for rel in py_files:
         if rel.endswith("__init__.py"):
@@ -160,7 +162,7 @@ def _import_targets(
 
 
 def compute_import_ref_counts(work_dir: Path) -> tuple[list[str], dict[str, int]]:
-    """Return all tracked ``.py`` paths and inbound reference counts (how many files import each)."""
+    """Return all tracked ``.py`` paths and inbound reference counts (importing files per path)."""
     py_files = sorted(_list_python_files(work_dir))
     if not py_files:
         return [], {}

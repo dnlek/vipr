@@ -10,7 +10,9 @@ from .executor import _run
 log = logging.getLogger(__name__)
 
 
-def gh_run(cmd: list[str], check: bool = True, cwd: str | None = None) -> subprocess.CompletedProcess:
+def gh_run(
+    cmd: list[str], check: bool = True, cwd: str | None = None
+) -> subprocess.CompletedProcess:
     return _run(config.GH_CMD, cmd, cwd=Path(cwd) if cwd else None, check=check)
 
 
@@ -75,7 +77,11 @@ def fetch_github_issues(
 def gh_push_branch(branch: str, force: bool = False) -> None:
     if force:
         log.info("Force-pushing branch %s to origin...", branch)
-        _run(config.GIT_CMD, ["push", "--force-with-lease", "-u", "origin", branch], cwd=config.WORK_DIR)
+        _run(
+            config.GIT_CMD,
+            ["push", "--force-with-lease", "-u", "origin", branch],
+            cwd=config.WORK_DIR,
+        )
     else:
         log.info("Pushing branch %s to origin...", branch)
         _run(config.GIT_CMD, ["push", "-u", "origin", branch], cwd=config.WORK_DIR)
@@ -329,6 +335,9 @@ def format_cycle_summary_comment(cycle: int, reviews: list[dict], total: int) ->
     status = (
         f"✅ **APPROVED** — avg {avg:.1f}/10.0 ≤ threshold {config.DEFAULT_THRESHOLD:.1f}"
         if avg <= config.DEFAULT_THRESHOLD
-        else f"🔄 **Requesting changes** — avg {avg:.1f}/10.0 > threshold {config.DEFAULT_THRESHOLD:.1f}"
+        else (
+            f"🔄 **Requesting changes** — avg {avg:.1f}/10.0 > "
+            f"threshold {config.DEFAULT_THRESHOLD:.1f}"
+        )
     )
     return f"### Cycle {cycle} Summary\n\n{rows}\n\n{status}"

@@ -124,7 +124,10 @@ def _check_node_js_files(paths: list[str], work_dir: Path, stack_root: str) -> l
 
 def _check_typescript_once(work_dir: Path, stack_root: str, paths: list[str]) -> list[dict]:
     """Single ``tsc --noEmit`` per stack root when any edited path is ``.ts`` / ``.tsx``."""
-    ts_hits = [p for p in paths if p.endswith((".ts", ".tsx")) and _path_under_stack_root(p, stack_root)]
+    ts_hits = [
+        p for p in paths
+        if p.endswith((".ts", ".tsx")) and _path_under_stack_root(p, stack_root)
+    ]
     if not ts_hits:
         return []
     cwd = work_dir if stack_root in (".", "") else work_dir / stack_root
