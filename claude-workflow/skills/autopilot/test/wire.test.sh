@@ -62,4 +62,17 @@ P=$((20000 + RANDOM % 20000))
 bash "$A" ui --port "$P" > ui.out 2>&1 & UP=$!
 for _ in $(seq 20); do grep -q 'key=' ui.out && break; sleep 0.3; done
 grep -q '?key=' ui.out; ok $? "ui prints url with ?key="
+# #23 d: allow.txt rule in every claude -p argv; permgate "gated" line -> one "permission needed" event
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/argv"\necho '"'"'{"type":"result","result":"AUTOPILOT: WORKED"}'"'"'\n' "$T" > bin/claude
+printf '#!/usr/bin/env bash\necho "gated #1 a"\n' > "$T/skill/permgate.sh"
+printf '#!/usr/bin/env bash\nprintf code\n' > "$T/skill/due.sh"; printf '#!/usr/bin/env bash\necho llm\n' > "$T/skill/sense.sh"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$T/skill/tidy.sh"; printf '#!/usr/bin/env bash\nexit 0\n' > "$T/skill/gitscan.sh"
+echo 'Bash(du *)' > .autopilot/allow.txt; mkdir -p .autopilot/commands; echo x > .autopilot/commands/merge.md
+rm -f "$T/argv" .autopilot/events.log .autopilot/STOP; echo '{}' > .autopilot/usage.json
+HUB=1 PLAIN=1 PATH="$T/bin:$PATH" ONCE=1 ON_IDLE=quit BRANCH=current timeout 30 bash "$A2" >"$T/run.log" 2>&1
+[ "$(wc -l < "$T/argv")" -ge 3 ] && [ "$(grep -c 'Bash(du \*)' "$T/argv")" = "$(wc -l < "$T/argv")" ]; ok $? "allow.txt rule in every claude -p argv ($(wc -l < "$T/argv") calls)"
+grep -q 'mcp__plugin_playwright_playwright__browser_navigate' <(grep '^-p /autopilot sense' "$T/argv"); ok $? "sense call keeps playwright tools"
+[ "$(grep -c 'permission needed: #1 a' .autopilot/events.log)" = 1 ]; ok $? "permgate gated line -> one permission needed event"
+HR=$(grep -m1 '^  hub_rules="' "$A")
+[ -n "$HR" ] && ! grep -qF 'offer /approve' <<<"$HR" && ! grep -qF 'settings.json' <<<"$HR" && grep -qF 'Never tell the user to run' <<<"$HR"; ok $? "hub_rules: runs flows, never offers /approve or settings.json"
 exit $f

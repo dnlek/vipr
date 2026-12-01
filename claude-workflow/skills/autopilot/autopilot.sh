@@ -69,9 +69,12 @@ session() {
 }
 [ "$sub" = chat ] && { mkdir -p .autopilot; say "chat ${RC:+on remote control (${RC_NAME})}: /todo <request> to add work, /design to design"; session; exit 0; }
 ev() { [ -n "${HUB:-}" ] && printf '%s %s\n' "$(date +%H:%M)" "$*" >> .autopilot/events.log; }
+# tools [extra...]: --allowedTools value = allow.base + .autopilot/allow.txt (user-approved via /approve) + extras
+tools() { { cat "$(dirname "$(readlink -f "$0")")/allow.base"; cat .autopilot/allow.txt 2>/dev/null; printf '%s\n' "$@"; } | grep -v '^$' | paste -sd' ' -; }
+PW="mcp__plugin_playwright_playwright__browser_navigate mcp__plugin_playwright_playwright__browser_snapshot mcp__plugin_playwright_playwright__browser_click mcp__plugin_playwright_playwright__browser_evaluate mcp__plugin_playwright_playwright__browser_emulate_media mcp__plugin_playwright_playwright__browser_wait_for mcp__plugin_playwright_playwright__browser_hover mcp__plugin_playwright_playwright__browser_resize mcp__plugin_playwright_playwright__browser_take_screenshot mcp__plugin_playwright_playwright__browser_console_messages mcp__plugin_playwright_playwright__browser_network_requests"
 # why_idle RAW OUT PICKED: one-line reason a tick ran nothing -> .autopilot/why-idle + one ev per distinct text (lastwhy)
 why_idle() {
-  local c b t d kind=permission stuck= nodeny
+  local c b t d ask ev_ kind=permission stuck= nodeny
   # repeat picks: same step picked on consecutive non-WORKED ticks = stuck at 2. shortcut: progress = a WORKED line only (commits not checked); upgrade if ticks commit without WORKED
   if [ -n "${pk:-}" ] && [ "$pk" != none ]; then
     if [ "$pk" = "${lastpk:-}" ]; then pkn=$(( ${pkn:-0} + 1 )); else lastpk=$pk; pkn=1; fi
@@ -83,12 +86,10 @@ why_idle() {
   if [ -n "$c" ]; then  # only real commands count: "denied: starved" is prose, not a denial
     case "$c" in uv|npm|npx|git|gh|pytest|python3|bash|curl|wrangler|claude) ;; *) command -v "$c" >/dev/null 2>&1 || { c=; nodeny=1; };; esac
   fi
-  if [ -z "$c" ] && [ -z "$nodeny" ]; then  # wider net: any denied / permission / approval-required line; command = backticked token, else the word before "denied"
-    d=$( { cat "$1" 2>/dev/null; printf '\n%s\n' "$2"; } | grep -m1 -iE 'denied[^.]*|permission (denied|required)|approval required')
+  if [ -z "$c" ] && [ -z "$nodeny" ]; then  # wider net: every backticked token on every denied / permission / approval-required line, kept only if command-like (perms.sh --text); page paths and prose never count
+    d=$( { cat "$1" 2>/dev/null; printf '\n%s\n' "$2"; } | grep -iE 'denied|permission (denied|required)|approval required')
     if [ -n "$d" ]; then
-      c=$(printf '%s' "$d" | grep -oE '`[^`]+`' | head -1 | tr -d '`')
-      [ -n "$c" ] || c=$(printf '%s' "$d" | grep -oiE '[A-Za-z0-9_./-]+ +denied' | head -1 | awk '{print $1}')
-      case "$(printf '%s' "$c" | tr A-Z a-z)" in permission|access|was|is) c=;; esac
+      c=$(printf '%s\n' "$d" | bash "${AP_DIR:-$(dirname "$(readlink -f "$0")")}/perms.sh" --text | head -1 | sed 's/^Bash(//; s/ \*)$//')
       [ -n "$c" ] || { c="step ${sid#\#}"; kind='needs user'; }
     fi
   fi
@@ -101,8 +102,11 @@ why_idle() {
     # never for a step already [x] in todo.md
     if [ -n "${pk:-}" ] && [ "$pk" != none ] && [ ! -e "$g" ] && ! grep -qE "\[x\].*${sid// / ?}([^A-Za-z0-9]|$)" todo.md 2>/dev/null; then
       mkdir -p .autopilot/gates
-      printf -- '---\nkind: %s\nstep: %s\nask: Step %s was denied `%s`: allow it, rewrite the step, or skip?\nevidence: denied `%s` while running step %s\nrecommend: allow\napprove-token: approved %s\n---\n' \
-        "$kind" "$sid" "$sid" "$c" "$c" "$sid" "$(date +%F)" > "$g"
+      ev_="denied \`$c\` while running step $sid"
+      ask="Step $sid was denied \`$c\`: allow it, rewrite the step, or skip?"
+      [ "$kind" = 'needs user' ] && [ -n "$b" ] && [ -z "$stuck" ] && { ask="Step $sid was blocked: $(printf '%s' "$b" | cut -c1-120): rewrite or skip?"; ev_="blocked while running step $sid"; }  # no command in the denial text: ask about the Blocked line, never guess a command
+      printf -- '---\nkind: %s\nstep: %s\nask: %s\nevidence: %s\nrecommend: allow\napprove-token: approved %s\n---\n' \
+        "$kind" "$sid" "$ask" "$ev_" "$(date +%F)" > "$g"
     fi
   elif [ -n "$b" ]; then t="blocked: $b"
   elif [ "$3" = none ]; then t="nothing runnable: $(ls .autopilot/gates/*.md 2>/dev/null | wc -l) gated, $(cat .autopilot/gates.later 2>/dev/null | wc -l) waiting"
@@ -138,7 +142,7 @@ tasks_watch() {
 [ "$sub" = ui ] && { exec python3 "$(dirname "$(readlink -f "$0")")/ui.py" --dir "$PWD" ${UIPORT:+--port "$UIPORT"}; }
 [ "$sub" = tasks ] && { if [ -n "${WATCH:-}" ]; then tasks_watch; else tasks; fi; exit 0; }
 [ "$sub" = migrate ] && exec "$(dirname "$(readlink -f "$0")")/../issues/migrate.sh" ${MIG:-}
-[ -n "$sub" ] && [ "$sub" != hub ] && exec claude -p "/autopilot $sub" --model "${MODEL:-haiku}" --permission-mode acceptEdits --allowedTools "Bash(git *) Bash(ls *) Bash(grep *) Bash(uv run *)"
+[ -n "$sub" ] && [ "$sub" != hub ] && exec claude -p "/autopilot $sub" --model "${MODEL:-haiku}" --permission-mode acceptEdits --allowedTools "$(tools)"
 mkdir -p .autopilot
 # single loop: live pid in loop.pid (kill -0, as hubline.sh) that is not us -> refuse
 op=$(cat .autopilot/loop.pid 2>/dev/null); [ -n "$op" ] && [ "$op" != "$$" ] && kill -0 "$op" 2>/dev/null && { ev "loop already running (pid $op)"; exit 0; }
@@ -184,7 +188,7 @@ while [ ! -e .autopilot/STOP ]; do
     [ -e ".autopilot/commands/$k.md" ] || continue
     rule "release: $k"
     claude -p "/$k exec" --model "${MODEL:-haiku}" --max-budget-usd "${TICK_BUDGET:-1.5}" --permission-mode acceptEdits \
-      --allowedTools "Bash(npm *) Bash(npx *) Bash(git *) Bash(gh *) Bash(grep *) Bash(ls *) Bash(curl *) Bash(wrangler *) Bash(bash *) Bash(jq *) Bash(python3 *) Bash(pytest *) Bash(uv run *) Bash(claude -p *)" 2>&1 | tail -5
+      --allowedTools "$(tools 'Bash(gh *)')" 2>&1 | tail -5
     ev "release: $k finished (see log.md)"; rm -f ".autopilot/commands/$k.md"
   done
   [ -n "${HUB:-}" ] && bash "$(dirname "$(readlink -f "$0")")/ready.sh" | while read -r l; do ev "$l"; done
@@ -204,20 +208,23 @@ while [ ! -e .autopilot/STOP ]; do
       static\ *|llm)
         claude -p "/autopilot sense $sn" --model "${MODEL:-haiku}" --max-budget-usd "${SENSE_BUDGET:-0.5}" \
           --permission-mode acceptEdits \
-          --allowedTools "Bash(npm *) Bash(npx *) Bash(git *) Bash(grep *) Bash(ls *) Bash(curl *) Bash(wrangler *) Bash(bash *) Bash(jq *) Bash(python3 *) Bash(pytest *) Bash(uv run *) Bash(claude -p *) Artifact ArtifactData mcp__plugin_playwright_playwright__browser_navigate mcp__plugin_playwright_playwright__browser_snapshot mcp__plugin_playwright_playwright__browser_click mcp__plugin_playwright_playwright__browser_evaluate mcp__plugin_playwright_playwright__browser_emulate_media mcp__plugin_playwright_playwright__browser_wait_for mcp__plugin_playwright_playwright__browser_hover mcp__plugin_playwright_playwright__browser_resize mcp__plugin_playwright_playwright__browser_take_screenshot mcp__plugin_playwright_playwright__browser_console_messages mcp__plugin_playwright_playwright__browser_network_requests" 2>&1 | tail -3
+          --allowedTools "$(tools $PW)" 2>&1 | tail -3
         ev "sense: $sn → ${r#static } findings" ;;
     esac
   fi
   b5=$u5; b7=$u7
   raw=.autopilot/last-tick.jsonl
   rule "tick $(date +%H:%M)"
+  bash "$sd/permgate.sh" 2>/dev/null | while read -r _ gid gl; do  # new permission packets -> hub runs /approve via its gates-waiting flow
+    ev "permission needed: $gid $gl $(sed -n '/^rules:/,/^[a-z]*:/{s/^  - //p}' ".autopilot/gates/${gid#\#}-$gl.md" 2>/dev/null | paste -sd, -)"
+  done
   pk=$(bash "$sd/state.sh" 2>/dev/null | bash "$sd/sched.sh" 2>/dev/null | paste -sd, -)  # picker chooses the steps (slots, usage cap, Files clashes)
   # picked.json: hub lanes until sub-agent events arrive (removed by clear_slots)
   bash "$sd/state.sh" 2>/dev/null | jq -c --arg pk "${pk:-none}" --argjson now "$(date +%s)" '[.queue[]|select(.id as $i|($pk|split(",")|index($i)))|{id,name,since:$now}]' > .autopilot/picked.json 2>/dev/null || echo '[]' > .autopilot/picked.json
   claude -p "/autopilot picked: ${pk:-none}" --model "${MODEL:-haiku}" \
     --max-budget-usd "${TICK_BUDGET:-1.5}" \
     --permission-mode acceptEdits \
-    --allowedTools "Bash(npm *) Bash(npx *) Bash(git *) Bash(grep *) Bash(ls *) Bash(curl *) Bash(wrangler *) Bash(bash *) Bash(jq *) Bash(python3 *) Bash(pytest *) Bash(uv run *) Bash(claude -p *) Artifact ArtifactData" \
+    --allowedTools "$(tools)" \
     --output-format stream-json --verbose 2>&1 | tee "$raw" \
     | tee >(jq -nR --unbuffered -r -f "$(dirname "$(readlink -f "$0")")/slots.jq" | while IFS= read -r l; do printf '%s\n' "$l" > .autopilot/slots.json.tmp && mv .autopilot/slots.json.tmp .autopilot/slots.json; done) \
     | tee >(if [ -n "${HUB:-}" ]; then jq -nrR --unbuffered -f "$(dirname "$(readlink -f "$0")")/agents.jq" | while read -r l; do printf '%s\n' "$l"; done; else cat >/dev/null; fi) \
@@ -279,7 +286,7 @@ if [ "$sub" = hub ]; then
   for _ in 1 2 3 4 5 6 7 8 9 10; do url=$(head -1 .autopilot/ui.out 2>/dev/null); [ -n "$url" ] && break; sleep 0.5; done
   [ -n "${url:-}" ] && { printf '%s\n' "$url" > .autopilot/ui.url; say "hub: pipeline view $url"; ev "hub: pipeline view $url"; }
   say "hub: ticks run in background (tail -f .autopilot/live.log); events appear in the session ($RC_NAME)"
-  hub_rules="You are the autopilot hub for this project: a chat front-end to a background tick loop. Events arrive from .autopilot/events.log (Monitor). Routine progress (picks, agents, ticks) lives in the statusline and board: events are only exceptions, so don't narrate progress. Event: reply with ONE short line, no tool calls; 'gates waiting' → run /approve at once for non-design packets; for kind: design ones ask ONE question (Design now / Later) and on Later append the packet name to .autopilot/gates.later; packets listed in .autopilot/gates.later → stay silent; 'dirty: ...' → show it in one line and offer /deliver; 'idle: <reason>' → in 2 lines state the reason and the fix (denied → the Bash(<cmd> *) rule for the user to add to .claude/settings.json, never edit it yourself), then offer /approve or /unblock; 'starved (n): ...' → run /approve starved flow: ONE AskUserQuestion, up to 4 candidates, one question each: 'I am going to work on <id> <name> (<why blocked>): ', options Accept (Recommended) / Skip / Other…; Accept → gated: append 'approved <date>' to the step in todo.md, failed-review/needs-user: run the /unblock flow for that step; Skip → mark '[~] skipped <date>'; Other → edit the step per the user text; ids in .autopilot/gates.later → no question; always finish by touch .autopilot/WAKE. Messages from the user: (1) QUESTION (status, why, how, what's next, code) → answer directly, read-only (todo.md, .autopilot/, git log, grep/Read); be brief. (2) REQUEST TO DO SOMETHING → never do the work yourself and never edit source: run the /todo skill to plan it into todo.md (ungated unless it truly needs the user), then touch .autopilot/WAKE so the next tick runs it, and reply with the item id + 'queued'. When later events show its tick/agents finishing, say so in one line with the id. Design or open-ended asks → /design. (3) RELEASE words: 'merge' → /merge, 'deploy preview' → /deploy-preview, 'deploy prod/production' → /deploy-prod. Run them only on the user's explicit say-so, never chain or suggest-and-run; each confirms itself, then queues the act for the next tick (autopilot runs it in the background; 'now' runs it inline). Relay the 'release:' event when it lands. 'ready to test' event → run the step's Test: command(s) yourself with Bash (they live in claude-workflow/skills/autopilot/test/*.test.sh), then reply in one line: passed or failed (with the failing check). Passed → ask the ship question below for that id directly. Failed → tell the user the failing check in 2 lines, then ONE AskUserQuestion: Found a problem / Later. Only for checks a machine cannot do (live terminal or UI look) → tell the user what to check in 2 lines, then ONE AskUserQuestion: Tests pass, continue / Found a problem / Later; Tests pass → ask the ship question below for that id; Found a problem → run /todo to plan the fix; Later → append the id to .autopilot/ready.later and stay silent. 'ready to ship' event (autopilot's own tests passed) or Tests pass → ONE AskUserQuestion (multiSelect): Commit / Commit + push / Merge / Deploy preview / Not now; run the skill for each selected answer in that order, one at a time, relaying each result (/deliver for commit and push, /merge, /deploy-preview); Not now → append the id to .autopilot/ready.later and stay silent about it; ids in .autopilot/ready.later → no question. Deploy prod is NEVER offered in that list: only run /deploy-prod when the user types deploy prod. (4) If unsure which, ask one short question. Ticks are separate headless processes: never spawn agents for tick work. Keep context small: never Read whole files or dump logs; grep/tail narrow; no recaps."
+  hub_rules="You are the autopilot hub for this project: a chat front-end to a background tick loop. Events arrive from .autopilot/events.log (Monitor). Routine progress (picks, agents, ticks) lives in the statusline and board: events are only exceptions, so don't narrate progress. Event: reply with ONE short line, no tool calls; 'gates waiting' → run /approve at once for non-design packets; for kind: design ones ask ONE question (Design now / Later) and on Later append the packet name to .autopilot/gates.later; packets listed in .autopilot/gates.later → stay silent; 'dirty: ...' → show it in one line and offer /deliver; 'idle: <reason>' → state the reason in one line, then act: if non-design .autopilot/gates/*.md packets not listed in .autopilot/gates.later exist → run the /approve flow now (skill claude-workflow/skills/approve/SKILL.md steps 2-5: one AskUserQuestion, up to 4 questions, the packet ask as the question, options per kind; permission packets use Allow for autopilot / Allow always / Rewrite step / Skip); else if the idle reason names a needs-user or failed-review step → run the /unblock flow for that step; then touch .autopilot/WAKE. Never tell the user to run /approve, /unblock or /design: run the flow and show the question with its answers; 'starved (n): ...' → run /approve starved flow: ONE AskUserQuestion, up to 4 candidates, one question each: 'I am going to work on <id> <name> (<why blocked>): ', options Accept (Recommended) / Skip / Other…; Accept → gated: append 'approved <date>' to the step in todo.md, failed-review/needs-user: run the /unblock flow for that step; Skip → mark '[~] skipped <date>'; Other → edit the step per the user text; ids in .autopilot/gates.later → no question; always finish by touch .autopilot/WAKE. Messages from the user: (1) QUESTION (status, why, how, what's next, code) → answer directly, read-only (todo.md, .autopilot/, git log, grep/Read); be brief. (2) REQUEST TO DO SOMETHING → never do the work yourself and never edit source: run the /todo skill to plan it into todo.md (ungated unless it truly needs the user), then touch .autopilot/WAKE so the next tick runs it, and reply with the item id + 'queued'. When later events show its tick/agents finishing, say so in one line with the id. Design or open-ended asks → /design. (3) RELEASE words: 'merge' → /merge, 'deploy preview' → /deploy-preview, 'deploy prod/production' → /deploy-prod. Run them only on the user's explicit say-so, never chain or suggest-and-run; each confirms itself, then queues the act for the next tick (autopilot runs it in the background; 'now' runs it inline). Relay the 'release:' event when it lands. 'ready to test' event → run the step's Test: command(s) yourself with Bash (they live in claude-workflow/skills/autopilot/test/*.test.sh), then reply in one line: passed or failed (with the failing check). Passed → ask the ship question below for that id directly. Failed → tell the user the failing check in 2 lines, then ONE AskUserQuestion: Found a problem / Later. Only for checks a machine cannot do (live terminal or UI look) → tell the user what to check in 2 lines, then ONE AskUserQuestion: Tests pass, continue / Found a problem / Later; Tests pass → ask the ship question below for that id; Found a problem → run /todo to plan the fix; Later → append the id to .autopilot/ready.later and stay silent. 'ready to ship' event (autopilot's own tests passed) or Tests pass → ONE AskUserQuestion (multiSelect): Commit / Commit + push / Merge / Deploy preview / Not now; run the skill for each selected answer in that order, one at a time, relaying each result (/deliver for commit and push, /merge, /deploy-preview); Not now → append the id to .autopilot/ready.later and stay silent about it; ids in .autopilot/ready.later → no question. Deploy prod is NEVER offered in that list: only run /deploy-prod when the user types deploy prod. (4) If unsure which, ask one short question. Ticks are separate headless processes: never spawn agents for tick work. Keep context small: never Read whole files or dump logs; grep/tail narrow; no recaps."
   CLAUDE_AUTOCOMPACT_PCT_OVERRIDE="${HUB_COMPACT_PCT:-30}" cl --model "${HUB_MODEL:-sonnet}" --settings "{\"statusLine\":{\"type\":\"command\",\"command\":\"bash $(dirname "$(readlink -f "$0")")/hubline.sh\",\"refreshInterval\":2}}" --append-system-prompt "$hub_rules" "Load the Monitor tool (ToolSearch select:Monitor) and arm it on: tail -n0 -F .autopilot/events.log (timeout_ms 1800000; re-arm whenever it expires). Then say 'hub ready' with the open-step count (grep -c '\\[ \\]' todo.md)." </dev/tty
   exit 0
 fi

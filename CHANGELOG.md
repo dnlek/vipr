@@ -2,6 +2,10 @@
 
 ## 2026-11-30
 
+- #25 a: hub `idle:` events run the /approve (gates) or /unblock (needs-user, failed review) flow directly as an AskUserQuestion; hub never tells the user to run /approve, /unblock or /design; settings.json advice dropped from hub_rules. Test: `test/wire.test.sh`.
+- #23 e: `why_idle` wider net scans every backticked token on every denied/permission line through `perms.sh --text` (one classifier: runner, `command -v`, or script extension); word-before-"denied" fallback dropped, so `has been denied` and page paths give a `kind: needs user` packet, never a `Bash(<path> *)` rule. Tests: `test/whyidle.test.sh`.
+- #23 d: every `claude -p` call takes `--allowedTools` from `allow.base` + `.autopilot/allow.txt` (`tools()`), so /approve Allow applies on the next tick; `permgate.sh` runs before each tick and emits `permission needed: <id> <rules>`; `why_idle` asks about the Blocked text instead of "was denied `step N x`" when no command is known. Tests: `test/wire.test.sh`, `test/whyidle.test.sh`.
+- #21 o: `claude-workflow/README.md` documents sensors (`sensors/<name>.sh|.md`, repo override, list), `tidy.sh`, `gitscan.sh` (`MAX_DIRTY*`), `ci-init.sh`, `SENSE_BUDGET`/`SENSE_TIMEOUT`.
 - #21 m: `autopilot.sh` runs `tidy.sh` each pass (`tidy: <n> changes` event) and `gitscan.sh` once per pass (event only when the line changes); hub shows `dirty:` and offers `/deliver`. Test: `test/wire.test.sh`.
 - #21 n: `.github/workflows/test.yml` (from `ci-init.sh`): uv job (`uv sync`, `pytest -q`) and shell job (`test/*.test.sh`) on push and pull_request.
 - #23 c: `/approve` on `kind: permission`: Allow for autopilot appends `rules:` to `.autopilot/allow.txt`, queues a `retry` op when `retry: yes`, deletes the packet, touches WAKE; Allow always also prints the `permissions.allow` lines to paste.
