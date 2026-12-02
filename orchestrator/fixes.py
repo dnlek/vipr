@@ -75,7 +75,19 @@ def apply_fixes(
     else:
         review_text = ""
         n_requesting = 0
-        for r in reviews:
+        syn = next((r["synthesis"] for r in reviews if r.get("synthesis")), None)
+        if syn:  # [review] synthesize: one ranked list replaces the raw reviews
+            n_requesting = 1
+            review_text = "\n## Synthesized review (ranked, most important first)\n"
+            for item in syn.get("action_items", []):
+                if not isinstance(item, dict):
+                    item = {"problem": item}
+                review_text += f"  Issue: {item.get('problem', '')}\n"
+                if item.get("fix"):
+                    review_text += f"  Fix: {item['fix']}\n"
+            for t in syn.get("tradeoffs", []):
+                review_text += f"  Trade-off (use judgement): {t}\n"
+        for r in [] if syn else reviews:
             if r.get("verdict") == "approve":
                 continue
             n_requesting += 1

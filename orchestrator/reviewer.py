@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from . import config
@@ -11,13 +12,39 @@ from .llm import (
     doc_retrieve,
     extract_json,
     ollama_chat,
+    ollama_chat_json,
     preview_unparsed_response,
 )
+from .review_planner import _path, change_type_addenda
 from .screenshots import run_playwright_screenshots
 from .triage import format_triage, triage_diff
 from .vision_review import vision_verdict
 
 log = logging.getLogger(__name__)
+
+RUBRIC = ("correctness", "security", "maintainability", "test_coverage")
+_DEFAULT_WEIGHTS = dict.fromkeys(RUBRIC, 1.0)
+# per-perspective rubric weights; unlisted perspectives use _DEFAULT_WEIGHTS
+SCORE_WEIGHTS: dict[str, dict[str, float]] = {
+    "security": {"correctness": 1, "security": 3, "maintainability": 0.5, "test_coverage": 0.5},
+    "qa": {"correctness": 2, "security": 0.5, "maintainability": 0.5, "test_coverage": 3},
+    "code_quality": {"correctness": 1, "security": 0.5, "maintainability": 3, "test_coverage": 1},
+}
+SCORES_PROMPT = (
+    '\nAlso include "scores": {"correctness": 0-3, "security": 0-3, '
+    '"maintainability": 0-3, "test_coverage": 0-3} (integers, 3 = best).'
+)
+
+
+def scores_total(scores, perspective_name: str) -> float | None:
+    """Weighted rubric total, or None when scores are missing or malformed."""
+    if not isinstance(scores, dict):
+        return None
+    w = SCORE_WEIGHTS.get(perspective_name, _DEFAULT_WEIGHTS)
+    try:
+        return sum(float(scores[k]) * w[k] for k in RUBRIC)
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def run_review(
@@ -26,7 +53,7 @@ def run_review(
 ) -> dict:
     system =config.REVIEW_SYSTEM.format(
         role=perspective["role"], name=perspective["name"], focus=perspective["focus"]
-    )
+    ) + SCORES_PROMPT
     priority_str = ""
     if review_plan:
         notes = review_plan.get("focus_notes")
@@ -34,10 +61,11 @@ def run_review(
         note = notes.get(perspective["name"]) if isinstance(notes, dict) else notes
         if note:
             system += f"\n\nPlanner focus note: {note}"
+        system += change_type_addenda(review_plan)
         files = review_plan.get("priority_files") or []
         if files:
             priority_str = "Priority files (review these first):\n" + "\n".join(
-                f"- {f}" for f in files
+                f"- {_path(f)}" for f in files
             ) + "\n\n"
     priority_str += format_triage(triage)
     sep = "─" * 60
@@ -222,6 +250,9 @@ def run_review(
         result["perspective"] = perspective["name"]
 
     result["role"] = perspective["role"]
+    total = scores_total(result.get("scores"), perspective["name"])
+    if total is not None:
+        result["scores_total"] = total
     result["tool_results"] = tool_results
     result["screenshot_links"] = screenshot_links
 
@@ -240,7 +271,109 @@ def run_review(
     return result
 
 
+def synthesize_reviews(reviews: list[dict]) -> dict:
+    """Merge reviews into one ranked action list; contradictions become tradeoffs.
+
+    Returns {"action_items": [{"problem","fix"}], "tradeoffs": [str]}; {} on any error.
+    """
+    try:
+        findings = [
+            {
+                "reviewer": r.get("role", r.get("perspective")),
+                "action_items": r.get("action_items", []),
+            }
+            for r in reviews
+            if r.get("verdict") != "approve" and r.get("action_items")
+        ]
+        if not findings:
+            return {}
+        system = (
+            "You merge code-review findings from several reviewers. Merge duplicates, rank by "
+            "importance (most important first). If two findings contradict, do NOT list both as "
+            "actions: write one trade-off note instead.\n"
+            'Reply ONLY with JSON: {"action_items": [{"problem": str, "fix": str}], '
+            '"tradeoffs": [str]}.'
+        )
+        res = ollama_chat_json(
+            [
+                {"role": "system", "content": system},
+                {"role": "user", "content": json.dumps(findings)},
+            ],
+            temperature=0.1,
+            max_tokens=2048,
+            tag="synthesize",
+        )
+        items = res.get("action_items") if isinstance(res, dict) else None
+        if not isinstance(items, list):
+            return {}
+        tradeoffs = res.get("tradeoffs")
+        return {
+            "action_items": items,
+            "tradeoffs": [str(t) for t in tradeoffs] if isinstance(tradeoffs, list) else [],
+        }
+    except Exception as e:
+        log.warning("[synthesize] %s — using raw reviews", e)
+        return {}
+
+
 def run_all_reviews(
+    diff: str, task: dict, cycle: int, cfg: dict, review_plan: dict | None = None
+) -> list[dict]:
+    reviews = _run_all_reviews(diff, task, cycle, cfg, review_plan)
+    if ((cfg or {}).get("review") or {}).get("synthesize") is True and reviews:
+        syn = synthesize_reviews(reviews)
+        if syn:  # attached to the first review; fix pass prefers it
+            reviews[0] = {**reviews[0], "synthesis": syn}
+    return reviews
+
+
+CHUNK_LINES = 500
+
+
+def split_diff(diff: str, max_lines: int = CHUNK_LINES) -> list[str]:
+    """One chunk per file (split at `diff --git`) when the diff exceeds max_lines."""
+    if diff.count("\n") + 1 <= max_lines:
+        return [diff]
+    parts = re.split(r"(?m)^(?=diff --git )", diff)
+    return [p for p in parts if p.strip()] or [diff]
+
+
+def _merge_chunk_reviews(per_chunk: list[list[dict]]) -> list[dict]:
+    """Union per perspective: all action items/comments, lowest score (and its verdict)."""
+    by_name: dict[str, list[dict]] = {}
+    for reviews in per_chunk:
+        for r in reviews:
+            by_name.setdefault(r.get("perspective", ""), []).append(r)
+    merged = []
+    for rs in by_name.values():
+        def _score(r):
+            try:
+                return float(r.get("score"))
+            except (TypeError, ValueError):
+                return 0.0
+
+        worst = min(rs, key=_score)
+        out = dict(worst)
+        for key in ("action_items", "comments"):
+            if any(key in r for r in rs):
+                out[key] = [x for r in rs for x in (r.get(key) or [])]
+        merged.append(out)
+    return merged
+
+
+def _run_all_reviews(
+    diff: str, task: dict, cycle: int, cfg: dict, review_plan: dict | None = None
+) -> list[dict]:
+    chunks = split_diff(diff)
+    if len(chunks) == 1:
+        return _run_chunk_reviews(diff, task, cycle, cfg, review_plan)
+    log.info("Large diff: reviewing %d per-file chunks", len(chunks))
+    return _merge_chunk_reviews(
+        [_run_chunk_reviews(c, task, cycle, cfg, review_plan) for c in chunks]
+    )
+
+
+def _run_chunk_reviews(
     diff: str, task: dict, cycle: int, cfg: dict, review_plan: dict | None = None
 ) -> list[dict]:
     perspectives = classify_diff(diff)
