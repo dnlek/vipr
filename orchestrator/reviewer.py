@@ -14,14 +14,30 @@ from .llm import (
     preview_unparsed_response,
 )
 from .screenshots import run_playwright_screenshots
+from .vision_review import vision_verdict
 
 log = logging.getLogger(__name__)
 
 
-def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) -> dict:
+def run_review(
+    diff: str, task: dict, perspective: dict, cycle: int, cfg: dict,
+    review_plan: dict | None = None,
+) -> dict:
     system = config.REVIEW_SYSTEM.format(
         role=perspective["role"], name=perspective["name"], focus=perspective["focus"]
     )
+    priority_str = ""
+    if review_plan:
+        notes = review_plan.get("focus_notes")
+        # planner may emit one string or a per-perspective dict
+        note = notes.get(perspective["name"]) if isinstance(notes, dict) else notes
+        if note:
+            system += f"\n\nPlanner focus note: {note}"
+        files = review_plan.get("priority_files") or []
+        if files:
+            priority_str = "Priority files (review these first):\n" + "\n".join(
+                f"- {f}" for f in files
+            ) + "\n\n"
     sep = "─" * 60
     doc_ctx = doc_retrieve(f"{perspective['focus']}\n{task['title']}")
     arch_note = (
@@ -94,6 +110,7 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) 
                 f"Your focus area: {perspective['focus']}\n\n"
                 f"Task being implemented: {task['title']}\n"
                 f"{task.get('description', '')}\n\n"
+                f"{priority_str}"
                 f"Full diff (cycle {cycle}):\n{diff[:14000]}"
                 f"{cycle_tool_str}"
                 f"{tool_output_str}"
@@ -205,13 +222,35 @@ def run_review(diff: str, task: dict, perspective: dict, cycle: int, cfg: dict) 
     result["role"] = perspective["role"]
     result["tool_results"] = tool_results
     result["screenshot_links"] = screenshot_links
+
+    if (cfg.get("review") or {}).get("vision") and screenshot_links and isinstance(result, dict):
+        # shortcut: no previous-cycle screenshots are persisted, so `before` is empty;
+        # upgrade when screenshots are kept per cycle.
+        v = vision_verdict(f"{task['title']}\n{task.get('description', '')}", [], screenshot_links)
+        result["vision_verdict"] = v
+        if v["fixed"] is False:
+            items = result.setdefault("action_items", [])
+            items.append(f"Vision review: issue not visibly fixed. {v['summary']}".strip())
+            try:
+                result["score"] = min(float(result.get("score") or 0), 5)
+            except (TypeError, ValueError):
+                result["score"] = 5
     return result
 
 
-def run_all_reviews(diff: str, task: dict, cycle: int, cfg: dict) -> list[dict]:
+def run_all_reviews(
+    diff: str, task: dict, cycle: int, cfg: dict, review_plan: dict | None = None
+) -> list[dict]:
     perspectives = classify_diff(diff)
+    extra: dict = {}
+    if review_plan:
+        wanted = set(review_plan.get("perspectives") or [])
+        chosen = [p for p in perspectives if p["name"] in wanted]
+        if chosen:  # empty/unknown plan → keep all rather than review nothing
+            perspectives = chosen
+        extra = {"review_plan": review_plan}
     if len(perspectives) <= 1:
-        r = run_review(diff, task, perspectives[0], cycle, cfg)
+        r = run_review(diff, task, perspectives[0], cycle, cfg, **extra)
         log.info(
             "  [%s] score=%s/10  verdict=%s",
             perspectives[0]["name"], r.get("score"), r.get("verdict"),
@@ -222,7 +261,7 @@ def run_all_reviews(diff: str, task: dict, cycle: int, cfg: dict) -> list[dict]:
     reviews: list[dict] = [{}] * len(perspectives)
     with ThreadPoolExecutor(max_workers=len(perspectives)) as executor:
         future_to_idx = {
-            executor.submit(run_review, diff, task, p, cycle, cfg): (i, p)
+            executor.submit(run_review, diff, task, p, cycle, cfg, **extra): (i, p)
             for i, p in enumerate(perspectives)
         }
         for future in as_completed(future_to_idx):
