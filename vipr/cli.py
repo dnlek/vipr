@@ -456,6 +456,11 @@ def main(argv: list[str] | None = None) -> None:
         main_tool(argv_list[1:])
         return
 
+    if argv_list and argv_list[0] == "pilot":
+        from vipr.pilot.cli import main as pilot_main
+
+        sys.exit(pilot_main(argv_list[1:]))
+
     if argv_list and argv_list[0] == "ask":
         from orchestrator import usage
         from orchestrator.__main__ import run_orchestrator

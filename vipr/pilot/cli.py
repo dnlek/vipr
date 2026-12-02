@@ -1,0 +1,368 @@
+# ruff: noqa: E501
+"""`vipr pilot`: port of autopilot.sh's option parser, subcommands and run loop (:4-56, :133-170, :251-306)."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from .claude import ClaudeHarness
+from .limits import pct, reset_in
+from .loop import SKILL_DIR, Config, LoopMemory, _today, _usage, clear_slots, pass_once
+from .ports import EventsLog, Harness, Sink
+from .state import build_state
+
+USAGE = """Usage: vipr pilot [hub|loop|init|status|tasks|state|ui|migrate|chat] [options] [project-dir]   (dir defaults to CWD)
+
+  init                  create .autopilot/ with defaults
+  status                print open steps, gates, usage
+  tasks [--watch]       pipeline view: slots, queue, blocked, gates (no LLM, instant); --watch redraws every 2s
+  state                 print raw pipeline state JSON
+  ui [--port N]         serve the live pipeline view over http (prints URL with key; default port 8787)
+  migrate [--create [--yes]|--rewrite [--apply]]  dry run: map todo.md #ids to issues
+  hub (default)         always-on remote-control session + background tick loop (not ported yet, step h)
+  chat                  open a session any time (not ported yet, step h)
+  loop                  plain tick loop, no session. Stop: touch .autopilot/STOP
+                        Run one tick past a usage cap: touch .autopilot/FORCE (or /tick force)
+
+Options (each overrides the env var in brackets):
+  --branch current|daily  current: work on the checked-out branch (default); daily: switch to autopilot/<date> [BRANCH]
+  --on-idle quit|repl|ask|wait  when nothing to do (default ask) [ON_IDLE]
+  --once                  single tick [ONCE=1]
+  --rc[=NAME]             start interactive sessions with remote control [RC=1|NAME]
+  --continue              resume the last claude session in this folder in those sessions [CONT=1]
+  --five-cap PCT          pause until reset at this % of the 5h window (default 80) [FIVE_CAP]
+  --week-cap PCT          same for the weekly window (default 85) [WEEK_CAP]
+  --idle-sleep SEC        poll interval with --on-idle wait (default 3600) [IDLE_SLEEP]
+  --limit-sleep SEC       sleep after a usage-limit error (default 1800) [LIMIT_SLEEP]
+  --model NAME            tick model (default haiku) [MODEL]
+  --budget USD            per-tick budget (default 1.5) [TICK_BUDGET]
+  -h, --help              this text
+"""
+
+_VALUED = {
+    "--branch": ("branch", str), "--on-idle": ("on_idle", str), "--five-cap": ("five_cap", float),
+    "--week-cap": ("week_cap", float), "--idle-sleep": ("idle_sleep", int), "--limit-sleep": ("limit_sleep", int),
+    "--model": ("model", str), "--budget": ("budget", float),
+}  # fmt: skip
+_SUBS = {"init", "status", "tasks", "state", "ui", "migrate", "chat", "hub"}
+_LIMIT_RE = re.compile(r"usage limit|rate limit|limit reached|overloaded", re.I)
+
+
+class UsageError(Exception):
+    pass
+
+
+def parse(argv: list[str]) -> tuple[str, Config, dict]:
+    """(sub, cfg, extra) with extra = watch/port/mig/idle_set/help; sub "" means plain loop."""
+    cfg, sub, plain = Config(), "", False
+    ex: dict = {"watch": False, "port": None, "mig": [], "idle_set": bool(os.environ.get("IDLE_SLEEP")), "help": False}
+    d, i = ".", 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-h", "--help"):
+            ex["help"] = True
+            return sub, cfg, ex
+        if a in _SUBS:
+            sub = a
+        elif a == "loop":
+            plain = True
+        elif a == "--watch":
+            ex["watch"] = True
+        elif a == "--once":
+            cfg.once = True
+        elif a in ("--create", "--yes", "--rewrite", "--apply"):
+            ex["mig"].append(a)
+        elif a == "--rc":
+            cfg.rc = "1"
+        elif a.startswith("--rc="):
+            cfg.rc = a[5:] or "1"
+        elif a == "--continue":
+            cfg.cont = True
+        elif a == "--port" or a in _VALUED:
+            if i + 1 >= len(argv):
+                raise UsageError(f"{a} needs a value")
+            v = argv[i + 1]
+            if a == "--port":
+                ex["port"] = v
+            else:
+                attr, typ = _VALUED[a]
+                try:
+                    setattr(cfg, attr, typ(v))
+                except ValueError:
+                    raise UsageError(f"{a}: bad value {v!r}") from None
+                if attr == "idle_sleep":
+                    ex["idle_set"] = True
+            i += 1
+        elif a.startswith("-"):
+            raise UsageError(f"unknown option {a}")
+        else:
+            d = a
+        i += 1
+    cfg.root = Path(d)
+    if not sub and not plain:
+        sub = "hub"
+    return sub, cfg, ex
+
+
+def _say(msg: str) -> None:
+    print(f"{time.strftime('%H:%M:%S')} {msg}", flush=True)
+
+
+def force_sleep(root: Path, n: int, sleep: Callable[[float], None]) -> None:
+    """:133 sleep up to n s, stopping early on FORCE or STOP."""
+    a, i = root / ".autopilot", 0
+    while i < n and not (a / "FORCE").exists() and not (a / "STOP").exists():
+        sleep(5)
+        i += 5
+
+
+def wake_sleep(root: Path, n: int, sleep: Callable[[float], None]) -> None:
+    """:134 sleep up to n s, stopping early on WAKE or STOP; WAKE is consumed."""
+    a, i = root / ".autopilot", 0
+    while i < n and not (a / "WAKE").exists() and not (a / "STOP").exists():
+        sleep(5)
+        i += 5
+    (a / "WAKE").unlink(missing_ok=True)
+
+
+def _gates(a: Path) -> list[Path]:
+    return sorted((a / "gates").glob("*.md"))
+
+
+def _session(cfg: Config, prompt: str | None = None) -> None:
+    """:30 session(): interactive claude (remote control opt-in); exits itself once a skill touches session.done."""
+    a = cfg.root / ".autopilot"
+    done = a / "session.done"
+    done.unlink(missing_ok=True)
+    name = f"autopilot-{cfg.root.resolve().name}" if cfg.rc in ("", "1") else cfg.rc
+    cmd = ["claude", *(["--remote-control", name] if cfg.rc else []), *(["--continue"] if cfg.cont else []), *([prompt] if prompt else [])]
+    tty = Path("/dev/tty")
+    p = subprocess.Popen(cmd, cwd=cfg.root, stdin=tty.open() if tty.exists() else None)
+    stop = threading.Event()
+
+    def watch() -> None:
+        while not stop.is_set() and p.poll() is None:
+            if done.exists():
+                time.sleep(4)
+                p.terminate()
+                return
+            time.sleep(2)
+
+    t = threading.Thread(target=watch, daemon=True)
+    t.start()
+    p.wait()
+    stop.set()
+    done.unlink(missing_ok=True)
+
+
+class _Spy:
+    """Records whether the harness ran this pass and its last output (the bash `$out`)."""
+
+    def __init__(self, inner: Harness) -> None:
+        self.inner, self.called, self.res = inner, False, None
+
+    def run(self, prompt, **kw):
+        self.called = True
+        self.res = self.inner.run(prompt, **kw)
+        return self.res
+
+
+def _pilot_files() -> list[Path]:
+    return sorted(Path(__file__).parent.glob("*.py"))
+
+
+def _mtime() -> float:
+    return max((p.stat().st_mtime for p in _pilot_files()), default=0.0)
+
+
+def _reexec() -> None:
+    os.environ["AP_RELOAD"] = "1"
+    os.execv(sys.executable, [sys.executable, "-m", "vipr.cli", "pilot", *sys.argv[1:]])
+
+
+def _syntax_ok() -> bool:
+    try:
+        for p in _pilot_files():
+            compile(p.read_text(), str(p), "exec")
+    except (OSError, SyntaxError, ValueError):
+        return False
+    return True
+
+
+def run(
+    cfg: Config,
+    harness: Harness,
+    sink: Sink,
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+    say: Callable[[str], None] = _say,
+    session: Callable[[str | None], None] | None = None,
+    execv: Callable[..., None] | None = None,
+    reexec: Callable[[], None] = _reexec,
+    idle_set: bool = False,
+) -> int:
+    """The `loop()` body (:172-268). Returns the process exit code."""
+    root = cfg.root
+    a = root / ".autopilot"
+    a.mkdir(exist_ok=True)
+    pidf = a / "loop.pid"
+    me = os.getpid()
+    if not os.environ.get("AP_RELOAD"):  # single loop: a live pid that is not us -> refuse
+        try:
+            op = int(pidf.read_text().strip())
+        except (OSError, ValueError):
+            op = 0
+        if op and op != me:
+            try:
+                os.kill(op, 0)
+            except OSError:
+                op = 0
+            if op:
+                sink.event(f"loop already running (pid {op})")
+                return 0
+    pidf.write_text(f"{me}\n")
+    session = session or (lambda p: _session(cfg, p))
+    execv = execv or os.execvp
+    spy, mem = _Spy(harness), LoopMemory()
+    m0, mbad, lastg = _mtime(), 0.0, ""
+    try:
+        while not (a / "STOP").exists():
+            m = _mtime()  # reload_check: between passes only; a bad edit keeps the old code, one event
+            if m != m0:
+                if _syntax_ok():
+                    sink.event("reload: vipr/pilot changed")
+                    reexec()
+                if m != mbad:
+                    sink.event("reload skipped: syntax error")
+                    mbad = m
+            spy.called, spy.res = False, None
+            r = pass_once(cfg, spy, sink, mem)
+            if r == "STOP":
+                break
+            if r == "IDLE" and not spy.called:  # paused at a usage cap (:176-184)
+                now = int(time.time())
+                usage = _usage(a)
+                for key, cap in (("five_hour", cfg.five_cap), ("seven_day", cfg.week_cap)):
+                    u = pct(usage, key, now)
+                    if u >= cap:
+                        say(f"paused: {key} usage {u:g}% >= cap {cap:g}%; sleeping {reset_in(usage, key, now) // 60} min until reset")
+                        break
+                else:
+                    continue  # defensive: no cap hit (e.g. FORCE raced); retry
+                if cfg.once:
+                    return 0
+                force_sleep(root, reset_in(usage, key, now), sleep)
+                continue
+            out = spy.res.out if spy.res else ""
+            last = (out.rstrip("\n").split("\n") or [""])[-1]
+            say(f"▶ {last}")
+            if _LIMIT_RE.search(out):
+                sleep(cfg.limit_sleep)
+            elif "AUTOPILOT: STOP" in out:  # blocked step, not a real stop
+                sleep(cfg.idle_sleep if idle_set else 60)
+            elif r == "WORKED":
+                sleep(5)
+            else:
+                gates = _gates(a)
+                if cfg.on_idle == "wait":
+                    if cfg.hub:  # tell the hub once per distinct gate set, then sleep until WAKE or IDLE_SLEEP
+                        later = set()
+                        if (a / "gates.later").is_file():
+                            later = {ln.split(" ")[0].removesuffix(".md") for ln in (a / "gates.later").read_text().splitlines()}
+                        items = []
+                        for g in gates:
+                            for ln in g.read_text().splitlines():
+                                if ln.startswith("kind:"):
+                                    if g.stem not in later:
+                                        items.append(f"{g.name}:{ln}")
+                                    break
+                        gs = "\n".join(items)
+                        if gs and gs != lastg:
+                            sink.event(f"gates waiting ({len(items)}): {';'.join(items)} -> /approve now for non-design, ask /design (Design now / Later) for kind design")
+                        lastg = gs
+                        wake_sleep(root, cfg.idle_sleep if idle_set else 900, sleep)
+                    else:
+                        sleep(cfg.idle_sleep)
+                elif cfg.on_idle == "ask":
+                    if any(re.search(r"^kind: *design", g.read_text(), re.M) for g in gates):
+                        say("● design needed: opening /design; exits when done, then ticks resume")
+                        session("/design")
+                    elif gates:
+                        say("● blocked: opening /approve; exits when all gates are decided, then ticks resume")
+                        session("/approve")
+                    else:
+                        say("✓ idle: nothing to do")
+                        break
+                    if _gates(a):
+                        say("gates still open; stopping")
+                        break
+                elif cfg.on_idle == "repl":
+                    say("idle")
+                    if gates:
+                        os.chdir(root)
+                        execv("claude", ["claude", *(["--remote-control", cfg.rc if cfg.rc != "1" else f"autopilot-{root.resolve().name}"] if cfg.rc else []), *(["--continue"] if cfg.cont else []), "/approve"])
+                    break
+                else:
+                    say("idle: nothing to do (--on-idle ask|wait|repl)")
+                    break
+            if cfg.once:
+                break
+            if spy.res is not None and spy.res.rc != 0:
+                sleep(60)
+    finally:
+        clear_slots(root)
+        try:
+            if pidf.read_text().strip() == str(me):
+                pidf.unlink()
+        except OSError:
+            pass
+    return 0
+
+
+def _bash_view(cfg: Config, sub: str, ex: dict) -> int:
+    # shortcut: calls autopilot.sh, port in step l (tasks/ui/migrate views)
+    args = [sub]
+    if ex["watch"]:
+        args.append("--watch")
+    if ex["port"]:
+        args += ["--port", ex["port"]]
+    args += ex["mig"]
+    return subprocess.run(["bash", str(SKILL_DIR / "autopilot.sh"), *args, str(cfg.root.resolve())]).returncode
+
+
+def main(argv: list[str], *, harness: Harness | None = None, sleep: Callable[[float], None] = time.sleep, **kw) -> int:
+    try:
+        sub, cfg, ex = parse(argv)
+    except UsageError as e:
+        print(str(e), file=sys.stderr)
+        if "needs a value" not in str(e):
+            print(USAGE, file=sys.stderr)
+        return 2
+    if ex["help"]:
+        print(USAGE, end="")
+        return 0
+    if not cfg.root.is_dir():
+        return 1
+    if sub in ("hub", "chat"):
+        print(f"{sub}: not ported yet (step h)", file=sys.stderr)
+        return 2
+    if sub == "state":
+        print(json.dumps(build_state(cfg.root, _today(), int(time.time())), separators=(",", ":"), ensure_ascii=False))
+        return 0
+    if sub in ("tasks", "ui", "migrate"):
+        return _bash_view(cfg, sub, ex)
+    h = harness or ClaudeHarness(cfg.model, cfg.root)
+    if sub in ("init", "status"):
+        os.chdir(cfg.root)
+        tools = ClaudeHarness(cfg.model, cfg.root).tools()
+        os.execvp("claude", ["claude", "-p", f"/autopilot {sub}", "--model", cfg.model, "--permission-mode", "acceptEdits", "--allowedTools", tools])
+    return run(cfg, h, EventsLog(cfg.root, enabled=cfg.hub), sleep=sleep, idle_set=ex["idle_set"], **kw)
+
