@@ -9,7 +9,7 @@ from orchestrator.tools._constants import (
     VECTOR_SEARCH_MAX_TEXT_PER_CHUNK,
     VECTOR_SEARCH_MAX_TOP_K,
 )
-from orchestrator.vipr_state import vector_search_indexed_chunks
+from orchestrator.vector_index import vector_search_indexed_chunks
 
 
 def run(args: dict, work_dir: Path, **_kwargs: object) -> str:

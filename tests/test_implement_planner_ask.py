@@ -34,7 +34,7 @@ class TestImplementPlannerAsk(unittest.TestCase):
         self.tmp.cleanup()
 
     @mock.patch("orchestrator.agent_loop.run_agent_loop")
-    @mock.patch("orchestrator.__main__.plan_task")
+    @mock.patch("orchestrator.implement.plan_task")
     def test_routes_to_ask_and_sets_ask_completed(self, mock_plan, mock_loop):
         mock_plan.return_value = {
             "intent": "answer_question",

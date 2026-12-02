@@ -136,3 +136,120 @@ def apply_fixes(
         len(result.get("new_files", [])), len(result.get("edits", [])), result.get("summary", ""),
     )
     return result
+
+
+TOOL_FIX_SYSTEM = """\
+You are an expert software engineer. Tool execution produced errors that must be fixed.
+The tool output below is ground truth.
+
+Scope (critical):
+- For linter output: fix ONLY issues in files listed under paths edited this cycle. Never edit
+  other files for lint/style unless the user task explicitly asks for repo-wide lint cleanup.
+- Fix ONLY violations shown in the tool output for the files whose full content was included.
+- If the user task (see Task title) is unfinished (e.g. a rename), complete that task in the SAME
+  files you touch for the errors — do not ignore the task to chase style-only churn elsewhere.
+- Prefer the smallest edit that resolves each reported issue. Do not reformat or restyle code
+  that has no reported problem on those lines.
+- Do not convert f-strings to %-formatting (or the reverse) unless the linter output explicitly
+  flags that exact line and rule.
+
+Output rules:
+- Changes to existing files → "edits" with search/replace blocks.
+  * "search" MUST be an EXACT verbatim substring of the file content shown.
+  * Include enough surrounding lines so the block is unique.
+  * Prefer MANY small edits over ONE large edit — one edit per error/fix.
+  * Keep "search" under 15 lines; split larger changes into multiple edits.
+- New files if genuinely required → "new_files" with full content.
+
+Return ONLY a valid JSON object:
+{
+  "new_files": [
+    {"path": "relative/path", "content": "<full content>"}
+  ],
+  "edits": [
+    {"path": "relative/path/existing.py", "search": "<exact verbatim text>", \
+"replace": "<replacement>"}
+  ],
+  "summary": "one-line description of what was fixed"
+}"""
+
+
+def apply_tool_fixes(
+    task: dict,
+    failures: list[dict],
+    touched_py: list[str] | None = None,
+) -> dict:
+    log.info("Requesting tool-failure fixes for: %s", [f["name"] for f in failures])
+    repo_map = build_repo_map(config.WORK_DIR)
+
+    # Extract file paths mentioned in failure output and include their content
+    import re as _re
+    mentioned: set[str] = set()
+    for f in failures:
+        for text in (f.get("stdout", ""), f.get("stderr", "")):
+            for m in _re.finditer(r"([\w./\\-]+\.py)(?::\d+)?", text):
+                mentioned.add(m.group(1))
+
+    ordered = _prioritize_paths_for_tool_fix(mentioned, touched_py)
+    if len(ordered) < len(mentioned):
+        log.info(
+            "  tool-fix: file context %d → %d path(s) (touched-this-cycle first; cap spillover)",
+            len(mentioned),
+            len(ordered),
+        )
+
+    file_contexts = ""
+    for fp in ordered:
+        p = config.WORK_DIR / fp
+        if p.exists():
+            file_contexts += f"\n\n--- {fp} ---\n{p.read_text(encoding='utf-8')}"
+
+    failures_text = ""
+    for f in failures:
+        failures_text += f"\n### {f['name']} (exit {f['exit_code']})\n"
+        if f.get("stdout"):
+            failures_text += f"```stdout\n{f['stdout']}\n```\n"
+        if f.get("stderr"):
+            failures_text += f"```stderr\n{f['stderr']}\n```\n"
+
+    touched_block = ""
+    if touched_py:
+        head = "\n".join(f"  - {p}" for p in touched_py[:48])
+        touched_block = (
+            "Paths edited or syntax-checked this cycle — fix tool errors HERE first "
+            "(do not roam the repo for unrelated cleanups):\n"
+            f"{head}\n\n"
+        )
+
+    repo_map_block = f"{repo_map}\n\n" if repo_map else ""
+    messages = [
+        {"role": "system", "content": TOOL_FIX_SYSTEM},
+        {"role": "user", "content": (
+            f"{touched_block}"
+            f"{repo_map_block}"
+            f"Task: {task['title']}\n\n"
+            f"Tool failures to fix (ground truth):\n{failures_text}"
+            f"{file_contexts}"
+        )},
+    ]
+    total_chars = sum(len(m["content"]) for m in messages)
+    log.info(
+        "  tool-fix context: %d failing tool(s) | %d file(s) in prompt "
+        "(%d named in output) | total≈%dtok",
+        len(failures), len(ordered), len(mentioned), total_chars // 4,
+    )
+
+    result = ollama_chat_json(messages, temperature=0.1, tag="tool-fix", role="tool_fix")
+    if not result:
+        log.warning(
+            "Tool fix response did not parse — no changes "
+            "(see preceding [tool-fix] unparsed raw logs from the LLM layer)",
+        )
+        return {"new_files": [], "edits": [], "summary": "parse error"}
+    if "files" in result and "new_files" not in result and "edits" not in result:
+        result["new_files"] = result.pop("files")
+    log.info(
+        "  tool-fix result: %d new file(s), %d edit(s) — %s",
+        len(result.get("new_files", [])), len(result.get("edits", [])), result.get("summary", ""),
+    )
+    return result

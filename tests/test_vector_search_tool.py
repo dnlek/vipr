@@ -7,7 +7,8 @@ from pathlib import Path
 from unittest import mock
 
 from orchestrator.tools.dispatch import execute_tool
-from orchestrator.vipr_state import sync_vipr_file_index, vector_search_indexed_chunks
+from orchestrator.vector_index import vector_search_indexed_chunks
+from orchestrator.vipr_state import sync_vipr_file_index
 
 
 def _fake_embeddings_vec() -> list[float]:

@@ -98,7 +98,7 @@ LLM_PROVIDER: str = DEFAULT_LLM_PROVIDER
 # keys: openai, anthropic, google (optional ollama)
 LLM_API_KEYS: dict[str, str] = {}
 # [llm.roles.<name>] with optional provider + model;
-# roles: planner, implement, review, ask, fix, tool_fix, edit
+# roles: planner, implement, review, ask, fix, tool_fix, edit, vision
 LLM_ROLE_OVERRIDES: dict[str, dict[str, str]] = {}
 EMBED_MODEL: str = DEFAULT_EMBED_MODEL
 MAX_CYCLES: int = DEFAULT_MAX_CYCLES
@@ -110,6 +110,8 @@ _shutdown: bool = False
 # Each entry: {"name": str, "command": str, "timeout": int (optional, default 60)}
 # Commands support {work_dir}, {branch}, {task_id} substitutions.
 CYCLE_TOOLS: list[dict] = []
+# TOML `[[reviewers]]` (playwright) and `[review]` sections, merged into run_review cfg
+REVIEW_TOML: dict = {}
 MAX_TOOL_FIX_ATTEMPTS: int = 2
 
 # Planning pass before implementation
