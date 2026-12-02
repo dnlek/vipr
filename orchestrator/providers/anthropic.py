@@ -10,7 +10,7 @@ import requests
 from orchestrator import config
 from orchestrator.llm_roles import get_api_key_for_provider
 
-from .base import ChatResult
+from .base import ChatResult, split_data_uri
 
 log = logging.getLogger(__name__)
 
@@ -40,7 +40,13 @@ def _split_system_and_messages(
             continue
         if role not in ("user", "assistant"):
             role = "user"
-        out.append({"role": role, "content": [{"type": "text", "text": str(content)}]})
+        blocks: list[dict[str, Any]] = [{"type": "text", "text": str(content)}]
+        for u in m.get("images") or []:
+            mime, b64 = split_data_uri(u)
+            blocks.append(
+                {"type": "image", "source": {"type": "base64", "media_type": mime, "data": b64}}
+            )
+        out.append({"role": role, "content": blocks})
     return "\n\n".join(system_chunks), out
 
 

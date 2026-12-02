@@ -11,7 +11,7 @@ import requests
 from orchestrator import config
 from orchestrator.llm_roles import get_api_key_for_provider
 
-from .base import ChatResult
+from .base import ChatResult, split_data_uri
 
 log = logging.getLogger(__name__)
 
@@ -58,7 +58,11 @@ def _build_payload(
             gem_role = "user"
         elif role not in ("user", "assistant"):
             gem_role = "user"
-        contents.append({"role": gem_role, "parts": [{"text": text}]})
+        parts: list[dict[str, Any]] = [{"text": text}]
+        for u in m.get("images") or []:
+            mime, b64 = split_data_uri(u)
+            parts.append({"inlineData": {"mimeType": mime, "data": b64}})
+        contents.append({"role": gem_role, "parts": parts})
     if not contents:
         contents = [{"role": "user", "parts": [{"text": "(no user messages)"}]}]
     body: dict[str, Any] = {

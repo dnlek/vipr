@@ -12,3 +12,11 @@ class ChatResult:
     text: str
     prompt_tokens: int = 0
     completion_tokens: int = 0
+
+
+def split_data_uri(uri: str) -> tuple[str, str]:
+    """``data:image/png;base64,XXX`` -> (``image/png``, ``XXX``); bare base64 -> png."""
+    if uri.startswith("data:") and "," in uri:
+        head, b64 = uri.split(",", 1)
+        return head[5:].split(";")[0] or "image/png", b64
+    return "image/png", uri

@@ -9,7 +9,7 @@ import requests
 
 from orchestrator import config
 
-from .base import ChatResult
+from .base import ChatResult, split_data_uri
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +38,14 @@ def _assistant_text_from_chat_response(data: dict) -> str:
     return content or ""
 
 
+def _with_raw_images(messages: list[dict]) -> list[dict]:
+    """Ollama wants bare base64 in ``images``; callers pass data URIs."""
+    return [
+        {**m, "images": [split_data_uri(u)[1] for u in m["images"]]} if m.get("images") else m
+        for m in messages
+    ]
+
+
 def chat(
     messages: list[dict],
     *,
@@ -49,7 +57,7 @@ def chat(
     effective_model = model or config.MODEL
     payload: dict[str, Any] = {
         "model": effective_model,
-        "messages": messages,
+        "messages": _with_raw_images(messages),
         "stream": False,
         "options": {
             "temperature": temperature,

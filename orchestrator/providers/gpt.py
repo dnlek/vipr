@@ -28,6 +28,11 @@ def _normalize_messages(messages: list[dict]) -> list[dict[str, Any]]:
             content = f"[tool result]\n{content}"
         elif role not in ("system", "user", "assistant"):
             role = "user"
+        if m.get("images"):
+            content = [
+                {"type": "text", "text": str(content)},
+                *({"type": "image_url", "image_url": {"url": u}} for u in m["images"]),
+            ]
         out.append({"role": role, "content": content})
     return out
 
