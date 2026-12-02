@@ -44,7 +44,11 @@ ROLE_ALIASES: dict[str, str] = {
     "implementation": "implement",
     "tool-fix": "tool_fix",
     "toolfix": "tool_fix",
+    "plan": "planner",
 }
+
+# [models] keys that alias [llm.roles.<phase>].model
+_MODELS_PHASES = ("plan", "implement", "review")
 
 def normalize_role(role: str | None) -> str | None:
     if not role:
@@ -53,11 +57,28 @@ def normalize_role(role: str | None) -> str | None:
     return ROLE_ALIASES.get(r, r)
 
 
-def _normalize_roles_table(raw: dict[str, Any]) -> dict[str, dict[str, str]]:
+def _normalize_roles_table(
+    raw: dict[str, Any], models: dict[str, Any] | None = None
+) -> dict[str, dict[str, str]]:
+    """Normalize ``[llm.roles]``; ``[models] plan|implement|review`` are aliases of
+    ``[llm.roles.<phase>].model`` (an explicit role model wins)."""
     out: dict[str, dict[str, str]] = {}
     if not isinstance(raw, dict):
         return out
-    for key, val in raw.items():
+    items = dict(raw)
+    if isinstance(models, dict):
+        for phase in _MODELS_PHASES:
+            alias = models.get(phase)
+            if alias is None or not str(alias).strip():
+                continue
+            rk = normalize_role(phase) or phase
+            cur = items.get(rk) if isinstance(items.get(rk), dict) else items.get(phase)
+            if isinstance(cur, dict) and str(cur.get("model") or "").strip():
+                continue
+            items[rk] = {**(cur if isinstance(cur, dict) else {}), "model": alias}
+            if rk != phase:
+                items.pop(phase, None)
+    for key, val in items.items():
         rk = normalize_role(str(key))
         if not rk or not isinstance(val, dict):
             continue
@@ -78,7 +99,12 @@ def _normalize_roles_table(raw: dict[str, Any]) -> dict[str, dict[str, str]]:
     return out
 
 
-def apply_llm_config_section(llm_cfg: dict[str, Any] | None, *, env_provider: str = "") -> None:
+def apply_llm_config_section(
+    llm_cfg: dict[str, Any] | None,
+    *,
+    env_provider: str = "",
+    models: dict[str, Any] | None = None,
+) -> None:
     """
     Apply ``[llm]`` from merged config (user + repo TOML).
 
@@ -104,8 +130,10 @@ def apply_llm_config_section(llm_cfg: dict[str, Any] | None, *, env_provider: st
             merged["google"] = merged["gemini"]
         config.LLM_API_KEYS = merged
     roles = llm_cfg.get("roles")
-    if isinstance(roles, dict):
-        config.LLM_ROLE_OVERRIDES = _normalize_roles_table(roles)
+    if not isinstance(roles, dict):
+        roles = {}
+    if roles or models:
+        config.LLM_ROLE_OVERRIDES = _normalize_roles_table(roles, models)
 
     if config.LLM_ROLE_OVERRIDES:
         parts = []

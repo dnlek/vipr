@@ -170,22 +170,30 @@ def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
             log.warning("Project auto-detection failed", exc_info=True)
 
     config.PLAN_ENABLED = not cli_cfg.no_plan
+    config.REVIEW_PLAN_ENABLED = cli_cfg.review_plan
     config.GIT_ENABLED = not cli_cfg.no_git
     config.GH_ENABLED = not cli_cfg.no_gh
-    _plan_src = cli_cfg.plan_model or cfg.get("models", {}).get("plan", "") or ""
-    config.PLAN_MODEL = str(_plan_src).strip() if _plan_src else ""
-    config.PLAN_LLM_PROVIDER = ""
-    _prov_plan, _name_plan = parse_prefixed_model(config.PLAN_MODEL)
-    if _prov_plan:
-        config.PLAN_MODEL = _name_plan
-        config.PLAN_LLM_PROVIDER = _prov_plan
-
     config.EMBED_MODEL = cfg.get("models", {}).get("embed", config.EMBED_MODEL)
 
     apply_llm_config_section(
         cfg.get("llm") or {},
         env_provider=os.environ.get("LLM_PROVIDER", "").strip(),
+        models=cfg.get("models") or {},
     )
+
+    # --plan-model wins; else the resolved planner role model ([llm.roles.planner] / [models].plan)
+    _role = config.LLM_ROLE_OVERRIDES.get("planner", {})
+    config.PLAN_MODEL = ""
+    config.PLAN_LLM_PROVIDER = ""
+    if cli_cfg.plan_model:
+        config.PLAN_MODEL = str(cli_cfg.plan_model).strip()
+        _prov_plan, _name_plan = parse_prefixed_model(config.PLAN_MODEL)
+        if _prov_plan:
+            config.PLAN_MODEL = _name_plan
+            config.PLAN_LLM_PROVIDER = _prov_plan
+    elif _role.get("model"):
+        config.PLAN_MODEL = _role["model"]
+        config.PLAN_LLM_PROVIDER = _role.get("provider", "")
     from .providers import resolve_provider_name
 
     if getattr(cli_cfg, "llm_provider", None) and str(cli_cfg.llm_provider).strip():

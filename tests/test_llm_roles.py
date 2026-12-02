@@ -81,3 +81,26 @@ class TestParsePrefixedModel(unittest.TestCase):
         p, m = resolve_effective_llm("planner", None)
         self.assertEqual(p, "google")
         self.assertEqual(m, "plan-m")
+
+
+class TestModelsAlias(unittest.TestCase):
+    def tearDown(self) -> None:
+        config.LLM_ROLE_OVERRIDES = {}
+
+    def test_models_alias_resolves(self) -> None:
+        apply_llm_config_section({}, models={"implement": "x"})
+        self.assertEqual(config.LLM_ROLE_OVERRIDES["implement"]["model"], "x")
+
+    def test_llm_roles_resolves(self) -> None:
+        apply_llm_config_section({"roles": {"implement": {"model": "x"}}})
+        self.assertEqual(config.LLM_ROLE_OVERRIDES["implement"]["model"], "x")
+
+    def test_llm_roles_wins_over_models(self) -> None:
+        apply_llm_config_section(
+            {"roles": {"implement": {"model": "x"}}}, models={"implement": "y"}
+        )
+        self.assertEqual(config.LLM_ROLE_OVERRIDES["implement"]["model"], "x")
+
+    def test_models_plan_maps_to_planner(self) -> None:
+        apply_llm_config_section({}, models={"plan": "openai:p"})
+        self.assertEqual(config.LLM_ROLE_OVERRIDES["planner"], {"provider": "openai", "model": "p"})

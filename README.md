@@ -2,7 +2,7 @@
 
 Vipr takes GitHub issues (or a JSON task list), has a local LLM plan and implement each one on its own branch, runs review perspectives over the diff, and opens a pull request per task.
 
-Status: early. The core loop and tool layer are tested (211 tests). Live runs need a local model (default: Ollama) and an authenticated `gh`.
+Status: early. The core loop and tool layer are tested (377 tests). Live runs need a local model (default: Ollama) and an authenticated `gh`.
 
 ## Demo
 
@@ -10,16 +10,16 @@ Offline tool calls, run against this repo (no LLM needed):
 
 ```console
 $ uv run vipr tool search_repo -a query=find_open_vipr_prs --work-dir .
-orchestrator/__main__.py:35:    find_open_vipr_prs,
-orchestrator/__main__.py:1250:    open_prs = find_open_vipr_prs()
-orchestrator/github.py:198:def find_open_vipr_prs() -> list[dict]:
+orchestrator/github.py:204:def find_open_vipr_prs() -> list[dict]:
+orchestrator/pr_resume.py:10:    find_open_vipr_prs,
+orchestrator/pr_resume.py:140:    open_prs = find_open_vipr_prs()
 
 $ uv run vipr tool repo_map --work-dir . | head -5
 ## Repo Map
 (Python files, most referenced by other project files first — use get_lines, get_function, search_file, or get_code for contents)
-orchestrator/__init__.py  refs=32 kw=0
-orchestrator/config.py  refs=30 kw=0
-orchestrator/tools/_constants.py  refs=10 kw=0
+orchestrator/__init__.py  refs=0.3697 kw=0
+orchestrator/config.py  refs=0.04884 kw=0
+orchestrator/tools/_constants.py  refs=0.03493 kw=0
 ```
 
 A full implement run (`uv run vipr --tasks tasks.json`) is not captured here.
@@ -30,7 +30,7 @@ A full implement run (`uv run vipr --tasks tasks.json`) is not captured here.
             GitHub issues / --tasks FILE
                         │
                         ▼
-  vipr/cli.py ──► orchestrator/__main__.py  (run loop, per task)
+  vipr/cli.py ──► orchestrator/__main__.py  (run loop) ──► pipeline.py (run_task, per task)
                         │
        ┌────────────────┼──────────────────────────────┐
        ▼                ▼                              ▼
@@ -85,6 +85,8 @@ Known gaps (in code, not just docs):
 ## Configuration
 
 Precedence: CLI flags > `.vipr.toml` in the work dir > `~/.config/vipr/config.toml`.
+
+Per-phase models: set `[llm.roles.<phase>] model = "..."` (`plan`, `implement`, `review`); `[models] plan|implement|review` is an alias, and `[llm.roles]` wins when both are set.
 
 ```toml
 # .vipr.toml
