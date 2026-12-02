@@ -29,8 +29,8 @@ for s in $(bash "$stk"); do
       uv run ruff --version >/dev/null 2>&1 && run uv run ruff check . ;;
     shell)
       files=$(git ls-files '*.sh')
-      while IFS= read -r f; do [ -n "$f" ] && run bash -n "$f"; done <<<"$files"
-      while IFS= read -r f; do [ -n "$f" ] && run bash "$f"; done < <(grep -E '(^|/)test/[^/]*\.test\.sh$' <<<"$files") ;;
+      while IFS= read -r f; do [ -f "$f" ] && run bash -n "$f"; done <<<"$files"
+      while IFS= read -r f; do [ -f "$f" ] && run bash "$f"; done < <(grep -E '(^|/)test/[^/]*\.test\.sh$' <<<"$files") ;;
   esac
 done
 jq -sc '.' "$out"
