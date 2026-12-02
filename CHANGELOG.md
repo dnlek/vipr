@@ -1,6 +1,9 @@
 # Changelog
 
 ## 2026-12-02
+- #33 g: `vipr/pilot/cli.py` `main(argv)`: `vipr pilot` with `autopilot.sh`'s subcommands and options (env-var defaults kept); `run()` loops `pass_once` with on-idle `quit|repl|ask|wait`, cap pause + FORCE, limit-error sleep, `--once`, `loop.pid` refusal/takeover, self-reload on `vipr/pilot/*.py` mtime change. `status`/`init` exec `claude -p "/autopilot <sub>"`; `tasks`/`ui`/`migrate` shell out to `autopilot.sh` (step l); `hub`/`chat` exit 2 until step h. `vipr/cli.py` hands `pilot` to it. Tests: `tests/pilot/test_cli.py` (14).
+- #19 a: history scanned with gitleaks 8.30.1 (`gitleaks detect --log-opts=--all --redact`): 158 commits, 0 leaks; no rewrite needed.
+- #28 f: dropped (its users g, h, o were dropped with the issue→PR pipeline).
 - #33 f: `vipr/pilot/loop.py` `LoopMemory` (lastwhy, lastg, laststop, lastpk, pkn, laststarved) with `why_idle` (`autopilot.sh:76-117`: denial and blocked-step gate packets, stuck-at-2 picks, `.autopilot/why-idle`, one `idle:` event per distinct text) and `reask` (`:119-124`). `pass_once(cfg, harness, sink, mem=None)` now runs the post-tick `starved.sh` event (deduped, `gates.later` filtered, `starved.seen`), `why_idle` on IDLE and STOP-without-STOP-file (`laststop` dedup), and resets the memory on WORKED. `perms.sh`/`starved.sh` still called via subprocess (step k). Tests: `tests/pilot/test_idle.py` (cases of `whyidle.test.sh`/`starved.test.sh`, plus parity against the real bash `why_idle`).
 
 ## 2026-12-01
