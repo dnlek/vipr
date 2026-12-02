@@ -352,8 +352,11 @@ def main(argv: list[str], *, harness: Harness | None = None, sleep: Callable[[fl
     if not cfg.root.is_dir():
         return 1
     if sub in ("hub", "chat"):
-        print(f"{sub}: not ported yet (step h)", file=sys.stderr)
-        return 2
+        from . import hub as _hub
+
+        if sub == "chat":
+            return _hub.chat(cfg)
+        return _hub.hub(cfg, [x for x in argv if x not in _SUBS and x != "loop"], port=ex["port"])
     if sub == "state":
         print(json.dumps(build_state(cfg.root, _today(), int(time.time())), separators=(",", ":"), ensure_ascii=False))
         return 0

@@ -48,8 +48,6 @@ def test_parse_options_and_env_defaults(monkeypatch):
 def test_main_errors(capsys):
     assert main(["--bogus"]) == 2
     assert main(["--model"]) == 2
-    assert main(["hub"]) == 2
-    assert "step h" in capsys.readouterr().err
     assert main(["-h"]) == 0
     assert main(["loop", "/nonexistent-dir-xyz"]) == 1
 

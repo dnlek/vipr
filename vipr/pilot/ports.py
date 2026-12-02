@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """Ports of the autopilot driver: Harness (runs one tick of the model) and Sink (event output)."""
 
 from __future__ import annotations
@@ -30,6 +31,28 @@ class Harness(Protocol):
 
 class Sink(Protocol):
     def event(self, line: str) -> None: ...
+
+
+class Frontend(Protocol):
+    """Where the loop's exceptions go and who answers gate packets (Claude hub today; terminal/unattended later)."""
+
+    def notify(self, line: str) -> None: ...
+
+    def ask(self, packet: Path) -> None: ...
+
+
+class ClaudeHubFrontend:
+    """Claude hub: events land in events.log (the hub's Monitor); a gate packet becomes a `gates waiting` event."""
+
+    def __init__(self, root: Path | str = ".") -> None:
+        self.log = EventsLog(root)
+
+    def notify(self, line: str) -> None:
+        self.log.event(line)
+
+    def ask(self, packet: Path) -> None:
+        kind = next((ln for ln in packet.read_text(encoding="utf-8").splitlines() if ln.startswith("kind:")), "kind:")
+        self.notify(f"gates waiting (1): {packet.name}:{kind} -> /approve now for non-design, ask /design (Design now / Later) for kind design")
 
 
 class EventsLog:
