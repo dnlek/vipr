@@ -17,6 +17,7 @@ from .llm import (
 )
 from .review_planner import _path, change_type_addenda
 from .screenshots import run_playwright_screenshots
+from .static_analysis import static_block
 from .triage import format_triage, triage_diff
 from .vision_review import vision_verdict
 
@@ -144,6 +145,7 @@ def run_review(
                 f"Full diff (cycle {cycle}):\n{diff[:14000]}"
                 f"{cycle_tool_str}"
                 f"{tool_output_str}"
+                f"{static_block(cfg, diff)}"
                 f"{prompt_extra}"
             ),
         },

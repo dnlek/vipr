@@ -109,6 +109,12 @@ tools = [
 
 Provider keys live under `[llm.api_keys]` for openai, anthropic, or google. Default provider is `ollama`, default model is `qwen3.6:35b-a3b-q8_0`.
 
+Review options (`[review]`):
+
+- `plan_enabled` — run the review planning pass before implementation (default `true`); `--no-review-plan` skips it for one run.
+- `triage_model` — model for the diff pre-screen that runs before review perspectives (default unset, so triage is off).
+- `synthesize` — when `true`, merge the raw reviews into one ranked list (default `false`).
+
 ## Development
 
 ```bash
