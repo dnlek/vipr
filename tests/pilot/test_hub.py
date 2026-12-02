@@ -84,3 +84,10 @@ def test_claude_hub_frontend_writes_event(tmp_path):
     f.notify("hello")
     lines = (tmp_path / ".autopilot/events.log").read_text().splitlines()
     assert "gates waiting (1): g1.md:kind: design" in lines[0] and lines[1].endswith(" hello")
+
+
+def test_hub_rules_ask_user_on_failed_step():
+    assert "Retry as is" in hubmod.HUB_RULES and "answered" in hubmod.HUB_RULES
+    assert "re-plan" not in hubmod.HUB_RULES
+    skill = (SKILL_DIR / "SKILL.md").read_text() if (SKILL_DIR / "SKILL.md").exists() else ""
+    assert "re-plans it via" not in skill
