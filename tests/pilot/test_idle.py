@@ -52,6 +52,33 @@ def test_denied_cmd_text_and_dedupe(root):
     assert len([e for e in ev.lines if e.startswith("idle:")]) == 1
 
 
+def _stale(root):
+    p = root / ".autopilot" / "gates" / "14-c.md"
+    p.write_text(f"---\nkind: permission\nstep: #14 c\nask: Step #14 c was denied `pytest`: allow it?\nevidence: denied `pytest`\napprove-token: approved {Y}\n---\n")
+    return p
+
+
+def test_new_denial_replaces_stale_permission_packet(root):
+    _stale(root)
+    idle(root, LoopMemory(), Events(), "Permission denied: grep foo\n", "AUTOPILOT: IDLE", "#14 c")
+    g = gate(root, "14-c.md")
+    assert "denied `grep`" in g
+    assert "`pytest`" not in g
+
+
+def test_same_command_keeps_packet_and_allowed_text(root):
+    p = _stale(root)
+    before = p.read_text()
+    idle(root, LoopMemory(), Events(), "Permission denied: pytest\n", "AUTOPILOT: IDLE", "#14 c")
+    assert p.read_text() == before
+    (root / ".claude").mkdir()
+    (root / ".claude" / "settings.json").write_text('{"permissions":{"allow":["Bash(grep *)"]}}')
+    ev = Events()
+    idle(root, LoopMemory(), ev, "Permission denied: grep foo\n", "AUTOPILOT: IDLE", "#14 c")
+    assert "add Bash(grep" not in whyidle_text(root)
+    assert "permission denied: grep (step 14 c, not covered by allow rules)" in whyidle_text(root)
+
+
 def test_nothing_runnable_and_blocked(root):
     mem, ev = LoopMemory(), Events()
     idle(root, mem, ev, "", "AUTOPILOT: IDLE", "none")

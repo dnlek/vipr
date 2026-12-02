@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import json
 import os
@@ -137,6 +138,24 @@ def reask(mem: LoopMemory, root: Path, n: int) -> None:
     (a / "reask.ts").touch()
 
 
+def _allowed(root: Path, c: str) -> bool:
+    """True when a project allow rule (.autopilot/allow.txt, .claude/settings{,.local}.json) covers `Bash(c *)`; perms.sh `covered` port."""
+    pats: list[str] = []
+    with contextlib.suppress(OSError):
+        pats += (root / ".autopilot" / "allow.txt").read_text().split("\n")
+    for f in ("settings.json", "settings.local.json"):
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            pats += json.loads((root / ".claude" / f).read_text())["permissions"]["allow"]
+    # shortcut: allow.base not read (it covers pytest/grep, which the advice text still names); upgrade with perms.sh port in step k
+    for p in pats:
+        if not (isinstance(p, str) and p.startswith("Bash(") and p.endswith(")")):
+            continue
+        b = p[5:-1].replace(":*", " *")
+        if (b.endswith("*") and f"{c} ".startswith(b[:-1])) or b == c:
+            return True
+    return False
+
+
 def why_idle(mem: LoopMemory, root: Path, sink: Sink, raw: Path, out: str, pk: str) -> None:
     """Port of why_idle (:76): one-line reason a tick ran nothing -> .autopilot/why-idle, one event per distinct text, gate packets."""
     a = root / ".autopilot"
@@ -171,13 +190,16 @@ def why_idle(mem: LoopMemory, root: Path, sink: Sink, raw: Path, out: str, pk: s
     if c or (stuck and not b):
         if c:
             t = f"permission denied: {c} → add Bash({c} *) to .claude/settings.json" if kind == "permission" else f"permission denied: {c}"
+            if kind == "permission" and _allowed(root, c):
+                t = f"permission denied: {c} (step {sid.removeprefix('#')}, not covered by allow rules)"
         else:
             kind, c, t = "needs user", f"step {sid.removeprefix('#')}", "made no progress"
         if stuck:
             t = f"{sid} stuck: {t}"
         tl = root / "todo.md"
         done = re.compile(r"\[x\].*" + " ?".join(re.escape(p) for p in sid.split(" ")) + r"([^A-Za-z0-9]|$)")
-        if pk and pk != "none" and not g.exists() and not (tl.is_file() and any(done.search(ln) for ln in tl.read_text(errors="replace").split("\n"))):
+        stale = kind == "permission" and g.is_file() and "kind: permission" in g.read_text() and f"`{c}`" not in g.read_text()  # a new denial replaces an old permission packet
+        if pk and pk != "none" and (not g.exists() or stale) and not (tl.is_file() and any(done.search(ln) for ln in tl.read_text(errors="replace").split("\n"))):
             (a / "gates").mkdir(parents=True, exist_ok=True)
             ask, ev_ = f"Step {sid} was denied `{c}`: allow it, rewrite the step, or skip?", f"denied `{c}` while running step {sid}"
             if kind == "needs user" and b and not stuck:  # no command in the denial text: ask about the Blocked line
