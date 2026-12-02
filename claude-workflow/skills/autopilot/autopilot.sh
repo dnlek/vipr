@@ -205,6 +205,7 @@ while [ ! -e .autopilot/STOP ]; do
   tn=$(bash "$sd/tidy.sh" 2>/dev/null | awk '{print $1+0}'); [ "${tn:-0}" -gt 0 ] && ev "tidy: $tn changes"
   gs=$(bash "$sd/gitscan.sh" 2>/dev/null | head -1)
   [ -n "$gs" ] && [ "$gs" != "${lastgs:-}" ] && ev "$gs"; lastgs=$gs
+  bash "$sd/ready.sh" drain  # queued deliver.sh runs, background (like the sense lane)
   # sense lane: one due sensor per pass, only with a free slot and 5h usage under the cap (static 0 = no LLM)
   sn=$(bash "$sd/due.sh" 2>/dev/null | head -1)
   if [ -n "$sn" ] && awk "BEGIN{exit !($u5 < ${FIVE_CAP:-80})}" \

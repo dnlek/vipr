@@ -131,6 +131,8 @@ def resolve_effective_llm(
     override: dict[str, str] = {}
     if role_key and role_key in (config.LLM_ROLE_OVERRIDES or {}):
         override = dict(config.LLM_ROLE_OVERRIDES[role_key])
+    elif role_key == "review_planner" and "review" in (config.LLM_ROLE_OVERRIDES or {}):
+        override = dict(config.LLM_ROLE_OVERRIDES["review"])
 
     raw_prov = (override.get("provider") or "").strip()
     if raw_prov:

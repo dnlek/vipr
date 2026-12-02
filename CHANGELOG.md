@@ -2,6 +2,10 @@
 
 ## 2026-12-01
 
+- #26 c: `ready.sh` queues an item to `.autopilot/deliver.queue` once on `ready to test` (dedupe vs queue and `deliver.done`); `ready.sh drain` (each `autopilot.sh` pass, before the sense lane) runs `deliver.sh <id>` in the background once per queued id. Test: `test/ready.test.sh`.
+- #28 a: `_prioritize_paths_for_tool_fix`, `apply_fixes` and `FIX_SYSTEM` moved verbatim to `orchestrator/fixes.py`; `__main__` re-imports both functions.
+- #30 a: `repo_map.py` ranks with PageRank over import edges (`compute_import_edges`, `pagerank`, stdlib power iteration); `rank_python_paths` signature unchanged (accepts float scores). Tests: `tests/test_repo_map.py` (8).
+- #31 a: `orchestrator/review_planner.py` `plan_reviews(diff, task, repo_map, cfg)` picks review perspectives in one JSON call (role `review_planner`, falls back to the review model); any error or unknown name → all `PERSPECTIVES`. Not wired yet (#31 b). Tests: `tests/test_review_planner.py` (4).
 - #26 b: `/approve` handles `kind: commit` packets: Approve (`git add` packet files, `git commit -F` per group, hashes into CHANGELOG, never push) / Edit (replace a group's message, ask again) / Do not commit (drop packet, files stay dirty); hub_rules sends commit packets through approve and drops "Commit" from the ready-to-ship multiSelect. Test: `test/wire.test.sh`.
 - #15 a: `orchestrator/index.py` `build_index(repo_root, embed=…)` embeds `build_chunk_specs()` chunks (default Ollama `/api/embed`, `EMBED_MODEL`) into `.vipr/retrieval.db`, keyed by sha256(text+model): only new/changed chunks embedded, removed ones dropped; `load_vectors()` for the hybrid query. Tests: `tests/test_index.py` (3).
 - #19 a: `tasks.json` untracked; `.gitignore` gains `node_modules/`, `tasks.json` (`.superpowers/`, `__pycache__`, egg-info already ignored, none tracked).

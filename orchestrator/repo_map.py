@@ -177,12 +177,44 @@ def compute_import_ref_counts(work_dir: Path) -> tuple[list[str], dict[str, int]
     return py_files, ref_counts
 
 
+def compute_import_edges(work_dir: Path) -> dict[str, set[str]]:
+    """Return ``{importer: {imported paths}}`` for every tracked ``.py`` file."""
+    py_files = sorted(_list_python_files(work_dir))
+    py_set = set(py_files)
+    module_to_path = _build_module_index(py_files)
+    return {p: _import_targets(p, work_dir, module_to_path, py_set) for p in py_files}
+
+
+def pagerank(
+    edges: dict[str, set[str]], damping: float = 0.85, iters: int = 30
+) -> dict[str, float]:
+    """Power-iteration PageRank (importer -> imported); dangling nodes spread evenly."""
+    nodes = set(edges)
+    for targets in edges.values():
+        nodes |= targets
+    n = len(nodes)
+    if not n:
+        return {}
+    rank = dict.fromkeys(nodes, 1.0 / n)
+    for _ in range(iters):
+        dangling = sum(r for p, r in rank.items() if not edges.get(p))
+        base = (1.0 - damping) / n + damping * dangling / n
+        new = dict.fromkeys(nodes, base)
+        for src, targets in edges.items():
+            if targets:
+                share = damping * rank[src] / len(targets)
+                for t in targets:
+                    new[t] += share
+        rank = new
+    return rank
+
+
 def rank_python_paths(
     work_dir: Path,
     py_files: list[str],
-    ref_counts: dict[str, int],
+    ref_counts: dict[str, int] | dict[str, float],
     keyword: str | None,
-) -> list[tuple[str, int, int]]:
+) -> list[tuple[str, float, int]]:
     """
     Sort paths: default by inbound refs (desc), then path.
 
@@ -235,11 +267,13 @@ def format_repo_map(
 
     ``show_scores``: when True, append `` refs=N kw=M`` per line (tool output).
     """
-    py_files, ref_counts = compute_import_ref_counts(work_dir)
+    edges = compute_import_edges(work_dir)
+    py_files = sorted(edges)
     if not py_files:
         return ""
 
-    ranked = rank_python_paths(work_dir, py_files, ref_counts, keyword)
+    scores = pagerank(edges)
+    ranked = rank_python_paths(work_dir, py_files, scores, keyword)
     omitted_rank = 0
     max_paths = int(getattr(config, "MAX_REPO_MAP_FILES", 80) or 80)
     if len(ranked) > max_paths:
@@ -251,7 +285,7 @@ def format_repo_map(
     omitted_char = 0
     for rel_path, refs, kw_hits in ranked:
         if show_scores:
-            row = f"{rel_path}  refs={refs} kw={kw_hits}"
+            row = f"{rel_path}  refs={refs:.4g} kw={kw_hits}"
         else:
             row = rel_path
         sep = 1 if lines else 0

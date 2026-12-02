@@ -6,7 +6,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from orchestrator import config
-from orchestrator.repo_map import build_repo_map, format_repo_map, rank_python_paths
+from orchestrator.repo_map import (
+    build_repo_map,
+    compute_import_edges,
+    format_repo_map,
+    pagerank,
+    rank_python_paths,
+)
 
 
 class TestRepoMap(unittest.TestCase):
@@ -88,6 +94,30 @@ class TestRepoMap(unittest.TestCase):
             assert paths[0] == "low_refs.py", paths
             assert paths[1] == "path_needle_x.py", paths
             assert paths[2] == "popular.py", paths
+
+    def test_pagerank_transitive_chain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "a.py").write_text("pass\n")
+            (root / "b.py").write_text("import a\n")
+            (root / "c.py").write_text("import b\n")
+            (root / "d.py").write_text("import b\n")
+            scores = pagerank(compute_import_edges(root))
+            assert scores["a.py"] > scores["b.py"] > scores["c.py"]
+            lines = [ln for ln in format_repo_map(root).splitlines() if ln.endswith(".py")]
+            assert lines[0] == "a.py", lines
+
+    def test_pagerank_most_imported_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "hub.py").write_text("pass\n")
+            (root / "other.py").write_text("pass\n")
+            for n in "xyz":
+                (root / f"{n}.py").write_text("import hub\n")
+            (root / "w.py").write_text("import other\n")
+            scores = pagerank(compute_import_edges(root))
+            assert max(scores, key=scores.get) == "hub.py"
+            assert abs(sum(scores.values()) - 1.0) < 1e-6
 
     def test_format_repo_map_keyword_header(self):
         with tempfile.TemporaryDirectory() as tmp:

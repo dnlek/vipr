@@ -60,4 +60,14 @@ out=$(bash "$D/ready.sh")
 [ "$out" = "ready to test #11577 Form B thing: \`t/b.sh\` passes." ] && ok "form B test line" || bad "form B test line" "$out"
 [ -z "$(bash "$D/ready.sh")" ] && ok "form B announced once" || bad "form B once" "nonempty"
 
+mk g   # auto-queue deliver: queued once, drain runs stub deliver.sh once per id
+mkdir -p stub; cp "$D/ready.sh" "$D/todo.awk" stub/; printf '#!/usr/bin/env bash\necho "$@" >> "$PWD/argv.log"\n' > stub/deliver.sh
+bash stub/ready.sh >/dev/null; bash stub/ready.sh >/dev/null
+[ "$(cat .autopilot/deliver.queue)" = "#1" ] && ok "deliver.queue has id once" || bad "queue" "$(cat .autopilot/deliver.queue)"
+bash stub/ready.sh drain; wait; sleep 0.3
+[ "$(cat argv.log)" = "#1" ] && ok "deliver.sh run once per queued id" || bad "drain" "$(cat argv.log 2>&1)"
+echo "#1 test" > .autopilot/ready.seen.x; rm .autopilot/ready.seen; bash stub/ready.sh >/dev/null   # re-announce: done id not re-queued
+bash stub/ready.sh drain; sleep 0.3
+[ "$(wc -l < argv.log)" = 1 ] && ok "done id not re-run" || bad "dedupe done" "$(cat argv.log)"
+
 exit $fail

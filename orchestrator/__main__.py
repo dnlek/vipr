@@ -30,6 +30,7 @@ from .executor import (
     squash_branch_commits,
     write_files,
 )
+from .fixes import _prioritize_paths_for_tool_fix, apply_fixes
 from .github import (
     detect_github_owner_repo,
     find_open_vipr_prs,
@@ -133,34 +134,6 @@ Return ONLY a valid JSON object:
 
 "sources" may be omitted or an empty list if nothing specific was needed."""
 
-FIX_SYSTEM = """\
-You are an expert software engineer addressing code review feedback.
-Be concise: change only what the feedback requires, no extra refactoring.
-
-Output rules:
-- New files → "new_files" with full content.
-- Changes to existing files → "edits" with search/replace blocks.
-  * "search" MUST be an EXACT verbatim substring of the current file content shown below.
-  * Include enough surrounding lines so the block is unique in the file.
-  * "replace" is the complete replacement for that block.
-  * Prefer MANY small edits over ONE large edit — one edit per logical change.
-  * Keep "search" under 15 lines; if a change spans more, split it into multiple edits.
-  * Never include unchanged lines beyond what's needed to make the block unique.
-
-Return ONLY a valid JSON object:
-{
-  "new_files": [
-    {"path": "relative/path", "content": "<complete new file content>"}
-  ],
-  "edits": [
-    {"path": "relative/path/existing.py", "search": "<exact verbatim text>", \
-"replace": "<replacement>"}
-  ],
-  "summary": "one-line description of what changed",
-  "addressed": ["one-sentence description per fix"],
-  "deferred": ["one-sentence reason per deferred item"]
-}"""
-
 TOOL_FIX_SYSTEM = """\
 You are an expert software engineer. Tool execution produced errors that must be fixed.
 The tool output below is ground truth.
@@ -195,29 +168,6 @@ Return ONLY a valid JSON object:
   ],
   "summary": "one-line description of what was fixed"
 }"""
-
-
-def _prioritize_paths_for_tool_fix(
-    mentioned: set[str],
-    touched_py: list[str] | None,
-    *,
-    overflow_cap: int = 12,
-    no_touch_cap: int = 20,
-) -> list[str]:
-    """Prefer paths touched this cycle so lint-fix does not load the whole repo."""
-    if not mentioned:
-        return []
-    touched_list = list(touched_py or [])
-    seen: set[str] = set()
-    priority: list[str] = []
-    for p in touched_list:
-        if p in mentioned and p not in seen:
-            priority.append(p)
-            seen.add(p)
-    rest = sorted(p for p in mentioned if p not in seen)
-    if priority:
-        return priority + rest[:overflow_cap]
-    return rest[:no_touch_cap]
 
 
 def _sigint_handler(signum: int, frame: object) -> None:
@@ -638,86 +588,6 @@ def implement(task: dict) -> dict:
             ", ".join(parts),
             etail,
         )
-    return result
-
-
-def apply_fixes(
-    task: dict,
-    current_files: list[dict],
-    reviews: list[dict],
-    pr_context: str | None = None,
-) -> dict:
-    log.info("Applying fixes from review feedback")
-    # Full file content is kept here so the LLM can write accurate verbatim search strings.
-    files_text = "\n\n".join(f"--- {f['path']} ---\n{f['content']}" for f in current_files)
-    repo_map = build_repo_map(config.WORK_DIR)
-
-    if pr_context:
-        review_text = f"PR review comments (from GitHub):\n\n{pr_context}"
-        log.info("  fix context source: GitHub PR comments (%dch)", len(pr_context))
-    else:
-        review_text = ""
-        n_requesting = 0
-        for r in reviews:
-            if r.get("verdict") == "approve":
-                continue
-            n_requesting += 1
-            review_text += (
-                f"\n## {r.get('role', r.get('perspective'))} (score {r.get('score')}/10)\n"
-            )
-            for item in r.get("action_items", []):
-                if isinstance(item, dict):
-                    review_text += f"  Issue: {item.get('problem', '')}\n"
-                    if item.get("fix"):
-                        review_text += f"  Fix: {item['fix']}\n"
-                else:
-                    review_text += f"  Issue: {item}\n"
-        if not review_text.strip():
-            review_text = "(all reviewers approved — no changes needed)"
-        log.info("  fix context source: %d reviewer(s) requesting changes", n_requesting)
-
-    sep = "─" * 60
-    arch_prefix = (
-        "PROJECT ARCHITECTURE AND CONSTRAINTS (follow strictly):\n"
-        f"{config.PROJECT_CONTEXT}\n\n{sep}\n\n"
-        if config.PROJECT_CONTEXT
-        else ""
-    )
-    repo_map_block = f"{repo_map}\n\n" if repo_map else ""
-    messages = [
-        {"role": "system", "content": FIX_SYSTEM},
-        {"role": "user", "content": (
-            f"{arch_prefix}"
-            f"{repo_map_block}"
-            f"Task: {task['title']}\n\n"
-            f"Current file content (use verbatim text for search strings):\n{files_text}\n\n"
-            f"Review feedback to address:\n{review_text}"
-        )},
-    ]
-    total_chars = sum(len(m["content"]) for m in messages)
-    log.info(
-        "  context: repo_map=%dch | files=%dch | review=%dch | total≈%dtok",
-        len(repo_map), len(files_text), len(review_text), total_chars // 4,
-    )
-
-    result = ollama_chat_json(messages, temperature=0.15, tag="fix", role="fix")
-    if not result:
-        log.warning("Fix response did not parse — skipping")
-        return {"new_files": [], "edits": [], "summary": "parse error"}
-
-    # Backward compat
-    if "files" in result and "new_files" not in result and "edits" not in result:
-        log.info("LLM returned old 'files' format in fix — treating as new_files")
-        result["new_files"] = result.pop("files")
-
-    if "new_files" not in result and "edits" not in result:
-        log.warning("Fix response contained no new_files or edits — skipping")
-        return {"new_files": [], "edits": [], "summary": "parse error"}
-
-    log.info(
-        "  fix result: %d new file(s), %d edit(s) — %s",
-        len(result.get("new_files", [])), len(result.get("edits", [])), result.get("summary", ""),
-    )
     return result
 
 
