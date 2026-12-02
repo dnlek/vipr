@@ -75,4 +75,7 @@ grep -q 'mcp__plugin_playwright_playwright__browser_navigate' <(grep '^-p /autop
 [ "$(grep -c 'permission needed: #1 a' .autopilot/events.log)" = 1 ]; ok $? "permgate gated line -> one permission needed event"
 HR=$(grep -m1 '^  hub_rules="' "$A")
 [ -n "$HR" ] && ! grep -qF 'offer /approve' <<<"$HR" && ! grep -qF 'settings.json' <<<"$HR" && grep -qF 'Never tell the user to run' <<<"$HR"; ok $? "hub_rules: runs flows, never offers /approve or settings.json"
+grep -qF 'Do not commit' <<<"$HR" && grep -qF 'Edit' <<<"$HR" && ! grep -qF 'multiSelect): Commit /' <<<"$HR"; ok $? "hub_rules: commit packet -> Approve / Edit / Do not commit"
+AP="$(dirname "$A")/../approve/SKILL.md"
+grep -qF 'kind: commit' "$AP" && grep -qF 'git commit -F' "$AP"; ok $? "approve SKILL: kind: commit + git commit -F"
 exit $f
