@@ -414,6 +414,65 @@ def _ollama_embed_text(prompt: str) -> list[float]:
     return [float(x) for x in emb]
 
 
+_FINDINGS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS findings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    perspective TEXT NOT NULL,
+    text TEXT NOT NULL,
+    embedding BLOB NOT NULL,
+    created TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+"""
+
+
+def store_findings(work_dir: Path, perspective: str, texts: Sequence[str]) -> int:
+    """Embed and store review findings in ``.vipr/files.db``. Embedding errors skip the item."""
+    rows = []
+    for t in texts:
+        t = str(t).strip()
+        if not t:
+            continue
+        try:
+            rows.append((perspective, t, _embedding_vector_to_blob(_ollama_embed_text(t))))
+        except (OSError, TypeError, ValueError, requests.RequestException) as exc:
+            log.warning("[findings] embed failed, skipped: %s", exc)
+    if not rows:
+        return 0
+    vipr_dir(work_dir).mkdir(parents=True, exist_ok=True)
+    with contextlib.closing(sqlite3.connect(vipr_db_path(work_dir))) as conn:
+        conn.executescript(_FINDINGS_TABLE_SQL)
+        conn.executemany(
+            "INSERT INTO findings (perspective, text, embedding) VALUES (?, ?, ?)", rows
+        )
+        conn.commit()
+    return len(rows)
+
+
+def similar_findings(work_dir: Path, query: str, top_k: int = 3) -> list[str]:
+    """Top-k stored findings by cosine similarity to *query*; [] when none or embedding fails."""
+    from .vector_index import _cosine_similarity, _embedding_blob_to_vector
+
+    db = vipr_db_path(work_dir)
+    if not str(query).strip() or not db.is_file():
+        return []
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        conn.executescript(_FINDINGS_TABLE_SQL)
+        rows = conn.execute("SELECT text, embedding FROM findings").fetchall()
+    if not rows:
+        return []
+    try:
+        qv = _ollama_embed_text(str(query))
+    except (OSError, TypeError, ValueError, requests.RequestException) as exc:
+        log.warning("[findings] embed failed: %s", exc)
+        return []
+    scored = sorted(
+        ((_cosine_similarity(qv, _embedding_blob_to_vector(b)), t) for t, b in rows),
+        key=lambda x: x[0],
+        reverse=True,
+    )
+    return [t for s, t in scored[: max(1, top_k)] if s > 0]
+
+
 def _git_indexed_paths(work_dir: Path) -> list[str] | None:
     """Tracked + untracked non-ignored paths (same rules as ``git status`` / ``.gitignore``)."""
     try:

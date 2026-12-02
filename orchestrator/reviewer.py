@@ -19,9 +19,39 @@ from .review_planner import _path, change_type_addenda
 from .screenshots import run_playwright_screenshots
 from .static_analysis import static_block
 from .triage import format_triage, triage_diff
+from .vipr_state import similar_findings, store_findings
 from .vision_review import vision_verdict
 
 log = logging.getLogger(__name__)
+
+
+def _precedents_on(cfg: dict) -> bool:
+    return bool(((cfg or {}).get("review") or {}).get("precedents"))
+
+
+def _security_votes(cfg: dict) -> int:
+    try:
+        return max(1, int(((cfg or {}).get("review") or {}).get("security_votes") or 1))
+    except (TypeError, ValueError):
+        return 1
+
+
+def _item_key(item) -> str:
+    # shortcut: exact match after case/whitespace normalisation; upgrade to fuzzy/embedding match
+    text = item if isinstance(item, str) else json.dumps(item, sort_keys=True)
+    return " ".join(text.lower().split())
+
+
+def precedents_block(cfg: dict, diff: str) -> str:
+    """[review] precedents = true: similar past findings from `.vipr/files.db`, else ''."""
+    if not _precedents_on(cfg):
+        return ""
+    found = similar_findings(config.WORK_DIR, diff[:2000])
+    if not found:
+        return ""
+    return "\n\nHistorical precedents (similar findings in earlier reviews):\n" + "".join(
+        f"- {t}\n" for t in found
+    )
 
 RUBRIC = ("correctness", "security", "maintainability", "test_coverage")
 _DEFAULT_WEIGHTS = dict.fromkeys(RUBRIC, 1.0)
@@ -50,8 +80,34 @@ def scores_total(scores, perspective_name: str) -> float | None:
 
 def run_review(
     diff: str, task: dict, perspective: dict, cycle: int, cfg: dict,
-    review_plan: dict | None = None, triage: str = "",
+    review_plan: dict | None = None, triage: str = "", _temperature: float = 0.3,
 ) -> dict:
+    n = _security_votes(cfg) if perspective["name"] == "security" else 1
+    if n > 1:
+        # self-consistency: N runs at 0.7, keep action items present in a majority of runs
+        review = {**(cfg.get("review") or {}), "security_votes": 1, "precedents": False}
+        inner = {**cfg, "review": review}
+        runs = [
+            run_review(diff, task, perspective, cycle, inner, review_plan, triage, _temperature=0.7)
+            for _ in range(n)
+        ]
+        keys = [{_item_key(i) for i in r.get("action_items") or []} for r in runs]
+        seen: set[str] = set()
+        kept = []
+        for r in runs:
+            for i in r.get("action_items") or []:
+                k = _item_key(i)
+                if k not in seen and sum(k in ks for ks in keys) > n // 2:
+                    seen.add(k)
+                    kept.append(i)
+        result = runs[0]
+        result["action_items"] = kept
+        if _precedents_on(cfg):
+            store_findings(
+                config.WORK_DIR, perspective["name"],
+                [i if isinstance(i, str) else json.dumps(i) for i in kept],
+            )
+        return result
     system =config.REVIEW_SYSTEM.format(
         role=perspective["role"], name=perspective["name"], focus=perspective["focus"]
     ) + SCORES_PROMPT
@@ -146,6 +202,7 @@ def run_review(
                 f"{cycle_tool_str}"
                 f"{tool_output_str}"
                 f"{static_block(cfg, diff)}"
+                f"{precedents_block(cfg, diff)}"
                 f"{prompt_extra}"
             ),
         },
@@ -192,7 +249,7 @@ def run_review(
         _tag = f"review:{perspective['name']}"
         raw = ollama_chat(
             messages,
-            temperature=0.3,
+            temperature=_temperature,
             max_tokens=2048,
             tag=_tag,
             think=False,
@@ -257,6 +314,12 @@ def run_review(
         result["scores_total"] = total
     result["tool_results"] = tool_results
     result["screenshot_links"] = screenshot_links
+    if _precedents_on(cfg):
+        store_findings(
+            config.WORK_DIR,
+            perspective["name"],
+            [i if isinstance(i, str) else json.dumps(i) for i in result.get("action_items") or []],
+        )
 
     if (cfg.get("review") or {}).get("vision") and screenshot_links and isinstance(result, dict):
         # shortcut: no previous-cycle screenshots are persisted, so `before` is empty;

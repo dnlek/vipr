@@ -114,6 +114,9 @@ Review options (`[review]`):
 - `plan_enabled` — run the review planning pass before implementation (default `true`); `--no-review-plan` skips it for one run.
 - `triage_model` — model for the diff pre-screen that runs before review perspectives (default unset, so triage is off).
 - `synthesize` — when `true`, merge the raw reviews into one ranked list (default `false`).
+- `static` — list of static analysers (e.g. `["ruff"]`) run on the changed files; their output goes into the review prompt (default `[]`).
+- `precedents` — when `true`, store each review's action items in `.vipr/files.db` and show reviewers similar past findings (default `false`).
+- `security_votes` — run the `security` reviewer N times and keep only items most runs agree on (default `1`, off).
 
 ## Development
 

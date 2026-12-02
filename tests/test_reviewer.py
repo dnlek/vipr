@@ -142,6 +142,51 @@ def _review(monkeypatch, perspective, reply):
     return reviewer.run_review("d", TASK, perspective, 1, {}), seen
 
 
+def _votes(monkeypatch, replies, votes):
+    calls = []
+
+    def fake_chat(messages, **kw):
+        calls.append(kw["temperature"])
+        return replies[len(calls) - 1]
+
+    monkeypatch.setattr(reviewer, "ollama_chat", fake_chat)
+    monkeypatch.setattr(reviewer, "doc_retrieve", lambda q: "")
+    monkeypatch.setattr(reviewer, "run_playwright_screenshots", lambda *a: [])
+    monkeypatch.setattr(reviewer.config, "AGENT_TOOLS_ENABLED", False)
+    cfg = {"review": {"security_votes": votes}}
+    sec = {"name": "security", "role": "R", "focus": "f"}
+    return reviewer.run_review("d", TASK, sec, 1, cfg), calls
+
+
+def _items(*items):
+    import json
+
+    return json.dumps({"score": 5, "verdict": "approve", "action_items": list(items)})
+
+
+def test_security_votes_majority_kept(monkeypatch):
+    replies = [_items("A", "B"), _items("a ", "C"), _items("D")]
+    out, calls = _votes(monkeypatch, replies, 3)
+    assert out["action_items"] == ["A"]
+    assert calls == [0.7, 0.7, 0.7]
+
+
+def test_security_votes_one_is_single_call(monkeypatch):
+    out, calls = _votes(monkeypatch, [_items("A", "B")], 1)
+    assert out["action_items"] == ["A", "B"]
+    assert calls == [0.3]
+
+
+def test_security_votes_ignored_for_other_perspectives(monkeypatch):
+    calls = []
+    monkeypatch.setattr(reviewer, "doc_retrieve", lambda q: "")
+    monkeypatch.setattr(reviewer, "run_playwright_screenshots", lambda *a: [])
+    monkeypatch.setattr(reviewer.config, "AGENT_TOOLS_ENABLED", False)
+    monkeypatch.setattr(reviewer, "ollama_chat", lambda m, **kw: calls.append(1) or _items("A"))
+    reviewer.run_review("d", TASK, PERSPECTIVES[0], 1, {"review": {"security_votes": 3}})
+    assert calls == [1]
+
+
 def test_security_weights_security_highest():
     w = reviewer.SCORE_WEIGHTS["security"]
     assert max(w, key=w.get) == "security"
