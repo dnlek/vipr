@@ -182,7 +182,60 @@ def compute_import_edges(work_dir: Path) -> dict[str, set[str]]:
     py_files = sorted(_list_python_files(work_dir))
     py_set = set(py_files)
     module_to_path = _build_module_index(py_files)
-    return {p: _import_targets(p, work_dir, module_to_path, py_set) for p in py_files}
+    edges = {p: _import_targets(p, work_dir, module_to_path, py_set) for p in py_files}
+    for p in py_files:
+        edges[p] |= _call_targets(p, work_dir, module_to_path, py_set)
+    return edges
+
+
+def _parse(work_dir: Path, rel_path: str) -> ast.Module | None:
+    try:
+        return ast.parse((work_dir / rel_path).read_text(encoding="utf-8", errors="replace"))
+    except (SyntaxError, OSError):
+        return None
+
+
+def _call_targets(
+    rel_path: str, work_dir: Path, module_to_path: dict[str, str], py_set: set[str]
+) -> set[str]:
+    """Files B that define (top level) a bare name this file imports from B and calls."""
+    tree = _parse(work_dir, rel_path)
+    if tree is None:
+        return set()
+    imported: dict[str, tuple[str, str]] = {}  # local name -> (target path, original name)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            base = _import_from_base(rel_path, node)
+            t = _resolve_module(base, module_to_path, py_set) if base else None
+            if t and t != rel_path:
+                for alias in node.names:
+                    if alias.name != "*":
+                        imported[alias.asname or alias.name] = (t, alias.name)
+    if not imported:
+        return set()
+    called = {
+        n.func.id
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in imported
+    }
+    out: set[str] = set()
+    defs_cache: dict[str, set[str]] = {}
+    for name in called:
+        target, orig = imported[name]
+        if target not in defs_cache:
+            t_tree = _parse(work_dir, target)
+            defs_cache[target] = (
+                {
+                    n.name
+                    for n in t_tree.body
+                    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                }
+                if t_tree
+                else set()
+            )
+        if orig in defs_cache[target]:
+            out.add(target)
+    return out
 
 
 def pagerank(

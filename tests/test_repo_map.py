@@ -107,6 +107,24 @@ class TestRepoMap(unittest.TestCase):
             lines = [ln for ln in format_repo_map(root).splitlines() if ln.endswith(".py")]
             assert lines[0] == "a.py", lines
 
+    def test_call_edge_even_if_import_filtered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "a.py").write_text("from b import helper\nhelper()\n")
+            (root / "b.py").write_text("def helper():\n    pass\n")
+            with patch("orchestrator.repo_map._import_targets", return_value=set()):
+                edges = compute_import_edges(root)
+            assert edges["a.py"] == {"b.py"}, edges
+
+    def test_attribute_call_makes_no_call_edge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "a.py").write_text("x = object()\nx.helper()\n")
+            (root / "b.py").write_text("def helper():\n    pass\n")
+            with patch("orchestrator.repo_map._import_targets", return_value=set()):
+                edges = compute_import_edges(root)
+            assert edges["a.py"] == set(), edges
+
     def test_pagerank_most_imported_first(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
