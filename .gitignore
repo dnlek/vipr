@@ -7,3 +7,5 @@ vipr.egg-info/
 # local runtime state (not published)
 .autopilot/
 .superpowers/
+node_modules/
+tasks.json

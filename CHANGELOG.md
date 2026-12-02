@@ -2,6 +2,10 @@
 
 ## 2026-12-01
 
+- #26 b: `/approve` handles `kind: commit` packets: Approve (`git add` packet files, `git commit -F` per group, hashes into CHANGELOG, never push) / Edit (replace a group's message, ask again) / Do not commit (drop packet, files stay dirty); hub_rules sends commit packets through approve and drops "Commit" from the ready-to-ship multiSelect. Test: `test/wire.test.sh`.
+- #15 a: `orchestrator/index.py` `build_index(repo_root, embed=…)` embeds `build_chunk_specs()` chunks (default Ollama `/api/embed`, `EMBED_MODEL`) into `.vipr/retrieval.db`, keyed by sha256(text+model): only new/changed chunks embedded, removed ones dropped; `load_vectors()` for the hybrid query. Tests: `tests/test_index.py` (3).
+- #19 a: `tasks.json` untracked; `.gitignore` gains `node_modules/`, `tasks.json` (`.superpowers/`, `__pycache__`, egg-info already ignored, none tracked).
+
 - Removed placeholder code: `vipr/executor.py` (`run_tasks`, a no-op loop with a hard-coded score), `vipr/github.py` (`GitHubClient` and session helpers, unused), and the legacy `Config`/`parse_args`/`main_legacy` in `vipr/cli.py`. The real CLI is `orchestrator`; `OrchestratorCliConfig` is kept.
 - Engine extraction (`orchestrator/engine.py`, `sources.py`, `state.py`): the run loop moved out of `run_orchestrator` into `Engine(run_task, state).run(...)`; task loading is `TaskSource` (`InlineSource`, `JsonFileSource`, `GitHubIssuesSource`) raising `TaskSourceError`; run summary written through `RunStateStore` (`FileRunStateStore`). Behaviour unchanged. Tests: `tests/test_engine.py` (10).
 - Lint: `uv run ruff check .` clean (84 pre-existing errors fixed, no rule ignores added). `ruff` added to the dev group.
