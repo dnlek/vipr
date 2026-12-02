@@ -14,6 +14,7 @@ from .llm import (
     preview_unparsed_response,
 )
 from .screenshots import run_playwright_screenshots
+from .triage import format_triage, triage_diff
 from .vision_review import vision_verdict
 
 log = logging.getLogger(__name__)
@@ -21,9 +22,9 @@ log = logging.getLogger(__name__)
 
 def run_review(
     diff: str, task: dict, perspective: dict, cycle: int, cfg: dict,
-    review_plan: dict | None = None,
+    review_plan: dict | None = None, triage: str = "",
 ) -> dict:
-    system = config.REVIEW_SYSTEM.format(
+    system =config.REVIEW_SYSTEM.format(
         role=perspective["role"], name=perspective["name"], focus=perspective["focus"]
     )
     priority_str = ""
@@ -38,6 +39,7 @@ def run_review(
             priority_str = "Priority files (review these first):\n" + "\n".join(
                 f"- {f}" for f in files
             ) + "\n\n"
+    priority_str += format_triage(triage)
     sep = "─" * 60
     doc_ctx = doc_retrieve(f"{perspective['focus']}\n{task['title']}")
     arch_note = (
@@ -249,6 +251,13 @@ def run_all_reviews(
         if chosen:  # empty/unknown plan → keep all rather than review nothing
             perspectives = chosen
         extra = {"review_plan": review_plan}
+    tri = triage_diff(diff, cfg)  # None = off/error → today's behaviour
+    if tri is not None:
+        if tri:
+            extra["triage"] = tri
+        else:  # nothing suspicious → skip the broad perspectives (keep at least one)
+            kept = [p for p in perspectives if p["name"] not in ("generic", "design")]
+            perspectives = kept or perspectives
     if len(perspectives) <= 1:
         r = run_review(diff, task, perspectives[0], cycle, cfg, **extra)
         log.info(
