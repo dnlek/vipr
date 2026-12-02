@@ -58,6 +58,13 @@ def _add_orchestrator_shared_arguments(parser: argparse.ArgumentParser) -> None:
         default=DEFAULT_MAX_CYCLES,
         help=f"Max review+fix cycles per task (default {DEFAULT_MAX_CYCLES})",
     )
+    parser.add_argument(
+        "--max-usd",
+        type=float,
+        default=None,
+        metavar="FLOAT",
+        help="Stop making LLM calls once run cost reaches this many USD (default: no cap)",
+    )
     parser.add_argument("--only", nargs="+", metavar="ID", help="Run only these task IDs")
     parser.add_argument("--no-check", action="store_true", help="Skip Ollama connectivity check")
     parser.add_argument("--no-tools", action="store_true", help="Skip cycle tool execution")
@@ -75,6 +82,11 @@ def _add_orchestrator_shared_arguments(parser: argparse.ArgumentParser) -> None:
         "--no-plan",
         action="store_true",
         help="Skip planning pass before implementation",
+    )
+    parser.add_argument(
+        "--no-review-plan",
+        action="store_true",
+        help="Skip the review planning pass (overrides [review] plan_enabled)",
     )
     parser.add_argument("--no-gh", action="store_true", help="Skip gh calls")
     parser.add_argument("--no-git", action="store_true", help="Skip git operations")
@@ -347,8 +359,18 @@ def _orchestrator_config_from_namespace(
         return tuple(x) if x else None
 
     effective_agent_tools = ns.agent_tools if agent_tools is None else agent_tools
+    work_dir = Path(ns.work_dir).resolve()
+    review_plan = False
+    if not ns.no_review_plan:
+        from orchestrator.config import load_config_file
+
+        search = [work_dir]
+        if ns.tasks:
+            search.insert(0, Path(ns.tasks).parent.resolve())
+        review_plan = bool(load_config_file(search).get("review", {}).get("plan_enabled", True))
     return OrchestratorCliConfig(
-        work_dir=Path(ns.work_dir).resolve(),
+        review_plan=review_plan,
+        work_dir=work_dir,
         tasks=ns.tasks,
         base_branch=ns.base_branch,
         pr_base=ns.pr_base,
@@ -356,6 +378,7 @@ def _orchestrator_config_from_namespace(
         llm_provider=ns.llm_provider,
         threshold=ns.threshold,
         max_cycles=ns.max_cycles,
+        max_usd=ns.max_usd,
         only=tup(ns.only),
         no_check=ns.no_check,
         no_tools=ns.no_tools,
@@ -434,14 +457,20 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     if argv_list and argv_list[0] == "ask":
+        from orchestrator import usage
         from orchestrator.__main__ import run_orchestrator
 
-        run_orchestrator(parse_ask_args(argv_list[1:]))
+        cfg = parse_ask_args(argv_list[1:])
+        usage.set_cap(cfg.max_usd)
+        run_orchestrator(cfg)
         return
 
+    from orchestrator import usage
     from orchestrator.__main__ import run_orchestrator
 
-    run_orchestrator(parse_orchestrator_args(argv_list))
+    cfg = parse_orchestrator_args(argv_list)
+    usage.set_cap(cfg.max_usd)
+    run_orchestrator(cfg)
 
 
 if __name__ == "__main__":

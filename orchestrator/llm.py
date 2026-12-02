@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
 from . import config
 from . import progress as _progress
+from . import usage as _usage
 from .llm_parsing import _log_thinking, extract_json, preview_unparsed_response
 from .llm_roles import resolve_effective_llm
 from .providers import resolve_provider_module
@@ -32,7 +34,15 @@ def load_project_docs(tasks_path: Path, work_dir: Path) -> str:
 
 
 def doc_retrieve(query: str) -> str:
-    return config.PROJECT_CONTEXT
+    """Top chunks from the local index for *query*; whole project context if no index/hit."""
+    from .retrieve import hybrid_search  # lazy: avoid llm <-> index import cycle
+
+    try:
+        hits = hybrid_search(Path.cwd(), query, top_k=5)
+    except Exception as e:
+        log.warning("doc_retrieve: index query failed (%s)", e)
+        hits = ""
+    return hits or config.PROJECT_CONTEXT
 
 
 def ollama_chat(
@@ -50,6 +60,7 @@ def ollama_chat(
     Name is historical; see ``config.LLM_PROVIDER``, ``[llm]`` in ``.vipr.toml``, and
     ``role`` for per-phase overrides (planner, implement, review, …).
     """
+    _usage.check_cap()
     provider_id, effective_model = resolve_effective_llm(role, model)
     mod = resolve_provider_module(provider_id)
     total_chars = sum(len(m.get("content", "")) for m in messages)
@@ -81,6 +92,23 @@ def ollama_chat(
 
     label = _progress.phase_label(tag) if tag else "Thinking"
     content = ""
+    t0 = time.monotonic()
+
+    def _emit(outcome: str, cr: Any = None) -> None:
+        _usage.emit(
+            _usage.UsageEvent(
+                provider=provider_id,
+                model=effective_model or "",
+                role=role,
+                tag=tag,
+                prompt_tokens=getattr(cr, "prompt_tokens", 0) or 0,
+                completion_tokens=getattr(cr, "completion_tokens", 0) or 0,
+                cached_tokens=getattr(cr, "cached_tokens", 0) or 0,
+                cost_usd=getattr(cr, "cost_usd", None),
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                outcome=outcome,
+            )
+        )
 
     with _progress.LiveStatus(label) as status:
         t = threading.Thread(target=_call, daemon=True)
@@ -92,14 +120,17 @@ def ollama_chat(
             status.tick()
 
         if exc_holder[0] is not None:
+            _emit("error")
             raise exc_holder[0]
 
         if result_holder[0] is not None:
             cr = result_holder[0]
             content = cr.text
             status.finish(prompt=cr.prompt_tokens, compl=cr.completion_tokens)
+            _emit("ok", cr)
         else:
             status.finish()
+            _emit("ok")
 
     log.debug("llm_chat ← %d chars", len(content))
     return content

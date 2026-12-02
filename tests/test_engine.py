@@ -133,3 +133,20 @@ def test_filter_only_keeps_listed_ids():
     tasks = [{"id": "a"}, {"id": "b"}]
     assert filter_only(tasks, ["b"]) == [{"id": "b"}]
     assert filter_only(tasks, None) is tasks
+
+
+def test_budget_exceeded_marks_task_and_rest_budget():
+    from orchestrator.usage import BudgetExceeded
+
+    calls = []
+
+    def runner(task, base, pr_base):
+        calls.append(task["id"])
+        if task["id"] == "b":
+            raise BudgetExceeded("cap")
+        return _ok(task, base, pr_base)
+
+    tasks = [{"id": i, "title": i.upper()} for i in "abc"]
+    results = Engine(run_task=runner, state=FakeState()).run(tasks, "main")
+    assert [r["status"] for r in results] == ["ok", "budget", "budget"]
+    assert calls == ["a", "b"]

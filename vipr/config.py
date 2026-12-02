@@ -41,3 +41,7 @@ class OrchestratorCliConfig:
     inline_tasks: tuple[str, ...] | None
     # Q&A mode: agent tools + final JSON {answer, sources}; prints answer to stdout
     ask: bool = False
+    # Plan reviews before implementation; off via --no-review-plan or [review] plan_enabled=false
+    review_plan: bool = True
+    # Per-run USD cap (None = unlimited); LLM calls past it raise BudgetExceeded
+    max_usd: float | None = None
