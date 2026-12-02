@@ -208,3 +208,17 @@ def get_api_key_for_provider(provider_id: str) -> str:
         if v:
             return v
     return ""
+
+
+REASONING_HINT = (
+    "You may think step by step inside a <think>...</think> block before the JSON; "
+    "the final answer must still be the JSON object."
+)
+
+_REASONING_MARKERS = ("qwq", "deepseek-r1", "thinking")
+
+
+def prompt_variant(model_id: str) -> str:
+    """``"reasoning"`` for models that emit <think> blocks, else ``"default"``."""
+    m = (model_id or "").lower()
+    return "reasoning" if any(k in m for k in _REASONING_MARKERS) else "default"

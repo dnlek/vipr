@@ -4,6 +4,7 @@ from collections import Counter
 from . import config
 from . import progress as _prog
 from .llm import ollama_chat_json
+from .llm_roles import REASONING_HINT, prompt_variant, resolve_effective_llm
 from .planner import is_answer_question_intent, plan_task
 from .repo_map import build_repo_map
 from .vipr_state import fetch_context_chunk_snippets
@@ -348,6 +349,8 @@ def implement(task: dict) -> dict:
             "\n\nNo file-read tools are available — you must rely on the repo map and path list "
             "only; keep edits minimal and well-scoped."
         )
+    if prompt_variant(resolve_effective_llm("implement", None)[1]) == "reasoning":
+        impl_system += "\n\n" + REASONING_HINT
 
     messages = [
         {"role": "system", "content": impl_system},

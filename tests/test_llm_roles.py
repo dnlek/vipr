@@ -4,8 +4,10 @@ import unittest
 
 from orchestrator import config
 from orchestrator.llm_roles import (
+    REASONING_HINT,
     apply_llm_config_section,
     parse_prefixed_model,
+    prompt_variant,
     resolve_effective_llm,
 )
 
@@ -104,3 +106,16 @@ class TestModelsAlias(unittest.TestCase):
     def test_models_plan_maps_to_planner(self) -> None:
         apply_llm_config_section({}, models={"plan": "openai:p"})
         self.assertEqual(config.LLM_ROLE_OVERRIDES["planner"], {"provider": "openai", "model": "p"})
+
+
+class TestPromptVariant(unittest.TestCase):
+    def test_reasoning_ids(self) -> None:
+        for mid in ("qwq:32b", "deepseek-r1:14b", "claude-x-thinking"):
+            self.assertEqual(prompt_variant(mid), "reasoning")
+
+    def test_default_ids(self) -> None:
+        self.assertEqual(prompt_variant("qwen2.5-coder:7b"), "default")
+        self.assertEqual(prompt_variant(""), "default")
+
+    def test_hint_mentions_think(self) -> None:
+        self.assertIn("<think>", REASONING_HINT)
