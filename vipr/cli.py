@@ -5,37 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from vipr.config import Config, OrchestratorCliConfig
-from vipr.executor import run_tasks
-
-
-def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description="Vipr: LLM-powered PR reviewer")
-    parser.add_argument("--base-branch", default="main", help="Target branch for PRs")
-    parser.add_argument(
-        "--isolated",
-        action="store_true",
-        default=False,
-        help=(
-            "Run in isolated mode: each task PR targets the base branch "
-            "directly with no session branch and no auto-merge. "
-            "(Default: session branch mode)"
-        ),
-    )
-    parser.add_argument("--threshold", type=float, default=0.8, help="Review score threshold")
-    return parser.parse_args(argv)
-
-
-def main_legacy(argv=None):
-    """Placeholder task runner (separate from the orchestrator CLI)."""
-    args = parse_args(argv)
-    config = Config(
-        base_branch=args.base_branch,
-        isolated=args.isolated,
-        review_threshold=args.threshold,
-    )
-    tasks = []
-    run_tasks(config, tasks)
+from vipr.config import OrchestratorCliConfig
 
 
 def _add_orchestrator_shared_arguments(parser: argparse.ArgumentParser) -> None:

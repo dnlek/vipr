@@ -2,6 +2,7 @@
 
 ## 2026-12-01
 
+- Removed placeholder code: `vipr/executor.py` (`run_tasks`, a no-op loop with a hard-coded score), `vipr/github.py` (`GitHubClient` and session helpers, unused), and the legacy `Config`/`parse_args`/`main_legacy` in `vipr/cli.py`. The real CLI is `orchestrator`; `OrchestratorCliConfig` is kept.
 - Engine extraction (`orchestrator/engine.py`, `sources.py`, `state.py`): the run loop moved out of `run_orchestrator` into `Engine(run_task, state).run(...)`; task loading is `TaskSource` (`InlineSource`, `JsonFileSource`, `GitHubIssuesSource`) raising `TaskSourceError`; run summary written through `RunStateStore` (`FileRunStateStore`). Behaviour unchanged. Tests: `tests/test_engine.py` (10).
 - Lint: `uv run ruff check .` clean (84 pre-existing errors fixed, no rule ignores added). `ruff` added to the dev group.
 

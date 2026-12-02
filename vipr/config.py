@@ -4,16 +4,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-@dataclass
-class Config:
-    base_branch: str = "main"
-    isolated: bool = False
-    session_branch: str | None = None
-    review_threshold: float = 0.8
-    squash_merge: bool = True
-    no_git: bool = False
-
-
 @dataclass(frozen=True)
 class OrchestratorCliConfig:
     """CLI + startup flags for the orchestrator (parsed argv → structured config)."""

@@ -79,7 +79,7 @@ Full flag list: `vipr --help`.
 
 Known gaps (in code, not just docs):
 
-- `--isolated` is parsed but has no effect. There is no session branch; every run is per-task PRs as above.
+- No session-branch mode: every run is per-task PRs as above.
 - Lint is not part of CI yet: ruff is a dev dependency but `ruff check .` reports existing errors.
 
 ## Configuration
