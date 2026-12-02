@@ -1,0 +1,156 @@
+# ruff: noqa: E501
+"""pass_once on a tmp fixture repo with a fake harness (no real claude, no real git state)."""
+
+import json
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from vipr.pilot import loop
+from vipr.pilot.loop import Config, pass_once
+from vipr.pilot.ports import TickResult
+
+TODO = """# todo
+## Plan
+1. [ ] **#1 — x** (M)
+   a. [ ] **A** (S; sonnet). Files: `src/a.sh`.
+"""
+
+
+class Fake:
+    def __init__(self, root: Path, out: str = "AUTOPILOT: WORKED", during=None):
+        self.root, self.out, self.prompts, self.extra, self.during = root, out, [], [], during
+
+    def run(self, prompt, *, budget, on_event, extra_tools=()):
+        self.prompts.append(prompt)
+        self.extra.append(list(extra_tools))
+        if self.during:
+            self.during()
+        (self.root / ".autopilot" / "slots.json").write_text('[{"id":"x"}]\n')  # a tick leaves slots behind
+        return TickResult(self.out, 0, None, self.root / ".autopilot" / "last-tick.jsonl")
+
+
+class Events:
+    def __init__(self):
+        self.lines = []
+
+    def event(self, line):
+        self.lines.append(line)
+
+
+@pytest.fixture
+def repo(tmp_path):
+    (tmp_path / "todo.md").write_text(TODO)
+    (tmp_path / ".autopilot").mkdir()
+    for c in (["init", "-q", "-b", "main"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i"]):
+        subprocess.run(["git", *c], cwd=tmp_path, check=True)
+    return tmp_path
+
+
+def test_stop_file_no_harness(repo):
+    (repo / ".autopilot" / "STOP").write_text("")
+    h = Fake(repo)
+    assert pass_once(Config(root=repo), h, Events()) == "STOP"
+    assert h.prompts == []
+
+
+def test_over_cap_pauses(repo):
+    usage = {"five_hour": {"utilization": 0.9, "resetsAt": int(time.time()) + 3600}}
+    (repo / ".autopilot" / "usage.json").write_text(json.dumps(usage))
+    h, ev = Fake(repo), Events()
+    assert pass_once(Config(root=repo), h, ev) == "IDLE"
+    assert h.prompts == []
+    assert any(line.startswith("paused:") for line in ev.lines)
+
+
+def test_runnable_step_ticks_and_clears_slots(repo):
+    h = Fake(repo)
+    assert pass_once(Config(root=repo), h, Events()) == "WORKED"
+    assert h.prompts == ["/autopilot picked: #1 a"]
+    assert json.loads((repo / ".autopilot" / "slots.json").read_text()) == []
+    assert not (repo / ".autopilot" / "picked.json").exists()
+    assert (repo / ".autopilot" / "branch").read_text().strip() == "main"
+
+
+def test_force_runs_past_cap_and_is_consumed(repo):
+    usage = {"five_hour": {"utilization": 0.9, "resetsAt": int(time.time()) + 3600}}
+    (repo / ".autopilot" / "usage.json").write_text(json.dumps(usage))
+    (repo / ".autopilot" / "FORCE").write_text("")
+    h, ev = Fake(repo, "AUTOPILOT: IDLE"), Events()
+    assert pass_once(Config(root=repo), h, ev) == "IDLE"
+    assert len(h.prompts) == 1 and not (repo / ".autopilot" / "FORCE").exists()
+    assert any(line.startswith("force:") for line in ev.lines)
+
+
+def test_stop_line_without_real_stop_is_blocked_idle(repo):
+    ev = Events()
+    assert pass_once(Config(root=repo), Fake(repo, "AUTOPILOT: STOP"), ev) == "IDLE"
+    assert "STOP: autopilot stopped" not in ev.lines
+
+
+def test_stop_line_with_stop_file_or_foreign_branch_is_real(repo):
+    ev = Events()
+    h = Fake(repo, "AUTOPILOT: STOP", during=lambda: (repo / ".autopilot" / "STOP").write_text(""))
+    assert pass_once(Config(root=repo), h, ev) == "STOP"
+    assert "STOP: autopilot stopped" in ev.lines
+    (repo / ".autopilot" / "STOP").unlink()
+    ev = Events()
+    sw = lambda: subprocess.run(["git", "switch", "-q", "-c", "other"], cwd=repo, check=True)  # noqa: E731
+    assert pass_once(Config(root=repo), Fake(repo, "AUTOPILOT: STOP", during=sw), ev) == "STOP"
+    assert "STOP: autopilot stopped" in ev.lines
+
+
+def _stubs(tmp_path, monkeypatch, **scripts):
+    d = tmp_path / "skill"
+    d.mkdir()
+    for n, body in scripts.items():
+        (d / n).write_text(body)
+    monkeypatch.setattr(loop, "SKILL_DIR", d)
+
+
+def test_sense_lane_passes_playwright_tools(repo, tmp_path, monkeypatch):
+    _stubs(tmp_path, monkeypatch, **{"due.sh": "echo s1\n", "sense.sh": "echo llm\n"})
+    h = Fake(repo)
+    pass_once(Config(root=repo), h, Events())
+    assert h.prompts[0] == "/autopilot sense s1" and h.extra[0] == loop.PW
+    assert h.extra[1] == []
+
+
+def test_hub_runs_ready_after_tick(repo, tmp_path, monkeypatch):
+    _stubs(tmp_path, monkeypatch, **{"ready.sh": "echo 'ready: #1'\n"})
+    ev = Events()
+    pass_once(Config(root=repo, hub=True), Fake(repo), ev)
+    assert ev.lines.count("ready: #1") == 2  # before and after the tick
+
+
+def test_queued_merge_runs_before_tick(repo, tmp_path, monkeypatch):
+    _stubs(tmp_path, monkeypatch)
+    (repo / ".autopilot" / "commands").mkdir()
+    q = repo / ".autopilot" / "commands" / "merge.md"
+    q.write_text("")
+    h, ev = Fake(repo), Events()
+    pass_once(Config(root=repo), h, ev)
+    assert h.prompts == ["/merge exec", "/autopilot picked: #1 a"]
+    assert h.extra[0] == ["Bash(gh *)"] and not q.exists()
+    assert "release: merge finished (see log.md)" in ev.lines
+
+
+def test_tidy_event_only_when_changes(repo, tmp_path, monkeypatch):
+    _stubs(tmp_path, monkeypatch, **{"tidy.sh": "echo '3 changes'\n"})
+    ev = Events()
+    pass_once(Config(root=repo), Fake(repo), ev)
+    assert "tidy: 3 changes" in ev.lines
+    (tmp_path / "skill" / "tidy.sh").write_text("echo 0\n")
+    ev = Events()
+    pass_once(Config(root=repo), Fake(repo), ev)
+    assert not any(line.startswith("tidy:") for line in ev.lines)
+
+
+def test_gitscan_deduped(repo, tmp_path, monkeypatch):
+    _stubs(tmp_path, monkeypatch, **{"gitscan.sh": "echo 'git: 2 stale'\n"})
+    ev = Events()
+    for _ in range(2):
+        pass_once(Config(root=repo), Fake(repo), ev)
+    assert ev.lines.count("git: 2 stale") == 1
