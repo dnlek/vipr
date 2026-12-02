@@ -22,6 +22,7 @@ def save_cycle(
     impl: dict,
     reviews: list[dict],
     save_review_files: bool = True,
+    review_plan: dict | None = None,
 ) -> int:
     out = config.REVIEWS_DIR / task_id / f"cycle-{cycle}"
     out.mkdir(parents=True, exist_ok=True)
@@ -64,6 +65,7 @@ def save_cycle(
                 "approvals": f"{approvals}/{len(reviews)}",
                 "scores": {r.get("perspective"): r.get("score") for r in reviews},
                 "verdicts": {r.get("perspective"): r.get("verdict") for r in reviews},
+                **({"review_plan": review_plan} if review_plan else {}),
             },
             indent=2,
         )

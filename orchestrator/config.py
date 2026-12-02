@@ -116,6 +116,8 @@ MAX_TOOL_FIX_ATTEMPTS: int = 2
 
 # Planning pass before implementation
 PLAN_ENABLED: bool = True
+# Review planning pass (set from OrchestratorCliConfig.review_plan in run_orchestrator)
+REVIEW_PLAN_ENABLED: bool = False
 # Model used for planning; empty string means fall back to MODEL
 PLAN_MODEL: str = ""
 # Set when PLAN_MODEL / --plan-model uses ``provider:model`` (planner-only backend)

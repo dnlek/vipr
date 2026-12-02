@@ -32,6 +32,8 @@ from .github import (
     github_configured,
 )
 from .implement import ASK_SYSTEM, IMPL_SYSTEM, _implement_via_planner_ask, implement  # noqa: F401
+from .repo_map import build_repo_map
+from .review_planner import plan_reviews
 from .reviewer import run_all_reviews
 from .syntax_check import SOURCE_SYNTAX_SUFFIXES, check_syntax
 
@@ -341,20 +343,22 @@ def run_task(task: dict, base_branch: str, pr_base: str | None = None) -> dict:
 
         diff = get_diff(base_branch)
         log.info("Running code reviews...")
-        reviews = run_all_reviews(
-            diff,
-            task,
-            cycle,
-            cfg={
-                **config.REVIEW_TOML,
-                "branch": branch,
-                "cycle_tool_results": cycle_tool_results,
-                "cycle_touched_py": validated_py,
-            },
-        )
+        review_cfg = {
+            **config.REVIEW_TOML,
+            "branch": branch,
+            "cycle_tool_results": cycle_tool_results,
+            "cycle_touched_py": validated_py,
+        }
+        review_plan = None
+        if config.REVIEW_PLAN_ENABLED:
+            review_plan = plan_reviews(diff, task, build_repo_map(config.WORK_DIR), review_cfg)
+        reviews = run_all_reviews(diff, task, cycle, cfg=review_cfg, review_plan=review_plan)
 
         from .storage import save_cycle
-        total_score = save_cycle(task["id"], cycle, result, reviews, save_review_files=not use_gh)
+        total_score = save_cycle(
+            task["id"], cycle, result, reviews,
+            save_review_files=not use_gh, review_plan=review_plan,
+        )
         avg_score = total_score / len(reviews) if reviews else 0.0
 
         if use_gh and pr_number:

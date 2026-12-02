@@ -16,6 +16,8 @@ from .github import (
     gh_push_branch,
     github_configured,
 )
+from .repo_map import build_repo_map
+from .review_planner import plan_reviews
 from .reviewer import run_all_reviews
 
 log = logging.getLogger(__name__)
@@ -105,12 +107,11 @@ def _resume_pr_fix_cycle(pr: dict, base_branch: str) -> None:
         gh_push_branch(branch)
 
         diff = get_diff(base_branch)
-        reviews = run_all_reviews(
-            diff,
-            task,
-            cycle=1,
-            cfg={**config.REVIEW_TOML, "branch": branch, "cycle_tool_results": []},
-        )
+        review_cfg = {**config.REVIEW_TOML, "branch": branch, "cycle_tool_results": []}
+        review_plan = None
+        if config.REVIEW_PLAN_ENABLED:
+            review_plan = plan_reviews(diff, task, build_repo_map(config.WORK_DIR), review_cfg)
+        reviews = run_all_reviews(diff, task, cycle=1, cfg=review_cfg, review_plan=review_plan)
         total_score = sum(r.get("score", 0) for r in reviews)
 
         for review in reviews:
