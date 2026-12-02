@@ -12,8 +12,6 @@ from vipr.pilot.cli import main
 from vipr.pilot.loop import SKILL_DIR
 from vipr.pilot.ports import ClaudeHubFrontend
 
-SH = SKILL_DIR / "autopilot.sh"
-
 
 def fake_claude(tmp_path, monkeypatch):
     bindir = tmp_path / "bin"
@@ -29,15 +27,6 @@ def fake_claude(tmp_path, monkeypatch):
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
     return rec
-
-
-def bash_rules():
-    line = SH.read_text().split("\n")[300]
-    return line[len('  hub_rules="'):-1]
-
-
-def test_hub_rules_identical_to_bash():
-    assert bash_rules() == hubmod.HUB_RULES
 
 
 def test_hub_passes_rules_settings_and_resets_events(repo, tmp_path, monkeypatch):  # noqa: F811
@@ -57,7 +46,7 @@ def test_hub_passes_rules_settings_and_resets_events(repo, tmp_path, monkeypatch
     assert got["argv"][3:5] == ["--model", "sonnet"]
     assert got["argv"][5] == "--settings"
     assert json.loads(got["argv"][6]) == {"statusLine": {"type": "command", "command": f"bash {SKILL_DIR}/hubline.sh", "refreshInterval": 2}}
-    assert got["argv"][7:9] == ["--append-system-prompt", bash_rules()]
+    assert got["argv"][7:9] == ["--append-system-prompt", hubmod.HUB_RULES]
     assert got["argv"][9].startswith("Load the Monitor tool") and got["argv"][9].endswith("todo.md).")
     assert got["compact"] == "30"
     assert "stale" not in got["events"]

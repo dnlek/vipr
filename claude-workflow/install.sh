@@ -9,7 +9,9 @@ link() { # src dst
 }
 for s in "$here"/skills/*/; do link "${s%/}" "$dest/skills/$(basename "$s")"; done
 for a in "$here"/agents/*.md; do link "$a" "$dest/agents/$(basename "$a")"; done
-chmod +x "$here/skills/autopilot/autopilot.sh"
-link "$here/skills/autopilot/autopilot.sh" "$HOME/.local/bin/autopilot"
+# `autopilot` = `vipr pilot` (the bash autopilot.sh is gone); replace an old symlink with a wrapper
+rm -f "$HOME/.local/bin/autopilot"
+printf '#!/usr/bin/env bash\nexec vipr pilot "$@"\n' > "$HOME/.local/bin/autopilot"
+chmod +x "$HOME/.local/bin/autopilot"; echo "  $HOME/.local/bin/autopilot -> vipr pilot"
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "add ~/.local/bin to PATH to use 'autopilot'";; esac
-echo "done. Requires: claude, jq, git, awk. Run: autopilot [project-dir]"
+echo "done. Requires: claude, jq, git, awk, vipr. Run: autopilot [project-dir]"

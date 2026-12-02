@@ -2,20 +2,15 @@
 """why_idle / reask / starved (autopilot.sh:76-125, 256-270), rebuilt from test/whyidle.test.sh and test/starved.test.sh."""
 
 import datetime
-import json
 import os
 import re
-import shutil
 import subprocess
-from pathlib import Path
 
 import pytest
 
-from vipr.pilot import loop
 from vipr.pilot.loop import Config, LoopMemory, _starved, pass_once, reask, why_idle
 from vipr.pilot.ports import TickResult
 
-AP = Path(loop.SKILL_DIR / "autopilot.sh")
 Y = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()  # noqa: DTZ011
 T = datetime.date.today().isoformat()  # noqa: DTZ011
 
@@ -240,43 +235,3 @@ def test_pass_once_idle_runs_why_idle(repo):
     mem = LoopMemory()
     pass_once(Config(root=repo), Fake(repo, "AUTOPILOT: IDLE"), Events(), mem)
     assert mem.lastpk != "" or mem.lastwhy.startswith("nothing runnable")
-
-
-# -- parity: the real bash why_idle on the same fixtures ------------------------------------------
-
-SEQS = [
-    [("Permission denied: pytest tests/\n", "AUTOPILOT: IDLE", "#1 a")] * 2,
-    [("· `spike` and `node scripts/spike.mjs` denied (approval required)\n", "AUTOPILOT: IDLE", "#11 g")],
-    [("", "AUTOPILOT: IDLE", "#12 a")] * 3,
-    [("approval required\n", "AUTOPILOT: IDLE\nBlocked: needs the staging API key from ops", "#8 b")],
-    [("Bash has been denied\n", "AUTOPILOT: IDLE", "#9 e")],
-    [("", "AUTOPILOT: IDLE", "none")],
-    [("", "Blocked: needs API key", "#1 a")],
-    [("denied: starved\n", "AUTOPILOT: WORKED", "#6 a"), ("denied: pytest\n", "AUTOPILOT: WORKED", "#6 a")],
-]
-
-
-def _snapshot(d):
-    a = d / ".autopilot"
-    gates = {p.name: p.read_text() for p in sorted((a / "gates").glob("*.md"))}
-    why = re.sub(r"^\d\d:\d\d ", "", (a / "why-idle").read_text()) if (a / "why-idle").exists() else None
-    return gates, why
-
-
-@pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
-@pytest.mark.parametrize("seq", SEQS)
-def test_parity_with_bash_why_idle(tmp_path, seq):
-    bd, pd = tmp_path / "bash", tmp_path / "py"
-    for d in (bd, pd):
-        (d / ".autopilot" / "gates").mkdir(parents=True)
-    script = 'eval "$(sed -n \'/^ev() {/p;/^why_idle() {/,/^}/p;/^reask() {/,/^}/p\' "$AP")"\nHUB=1; unset pk lastpk pkn\n'
-    for i, (rawt, out, pk) in enumerate(seq):
-        (bd / f"raw{i}").write_text(rawt)
-        script += f'pk={json.dumps(pk)}; why_idle raw{i} {json.dumps(out)} "$pk"\n'
-    subprocess.run(["bash", "-c", script], cwd=bd, env={**os.environ, "AP": str(AP), "AP_DIR": str(AP.parent)}, check=True, capture_output=True)
-    mem, ev = LoopMemory(), Events()
-    for rawt, out, pk in seq:
-        idle(pd, mem, ev, rawt, out, pk)
-    bev = [re.sub(r"^\d\d:\d\d ", "", ln) for ln in (bd / ".autopilot" / "events.log").read_text().splitlines()] if (bd / ".autopilot" / "events.log").exists() else []
-    assert _snapshot(pd) == _snapshot(bd)
-    assert ev.lines == bev

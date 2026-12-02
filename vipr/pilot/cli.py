@@ -328,14 +328,32 @@ def run(
 
 
 def _bash_view(cfg: Config, sub: str, ex: dict) -> int:
-    # shortcut: calls autopilot.sh, port in step l (tasks/ui/migrate views)
-    args = [sub]
-    if ex["watch"]:
-        args.append("--watch")
-    if ex["port"]:
-        args += ["--port", ex["port"]]
-    args += ex["mig"]
-    return subprocess.run(["bash", str(SKILL_DIR / "autopilot.sh"), *args, str(cfg.root.resolve())]).returncode
+    # shortcut: shells out to the bash/py view helpers, port in #33 l (tasks/ui/migrate views)
+    root = cfg.root.resolve()
+    if sub == "ui":
+        port = ["--port", ex["port"]] if ex["port"] else []
+        return subprocess.run([sys.executable, str(SKILL_DIR / "ui.py"), "--dir", str(root), *port]).returncode
+    if sub == "migrate":
+        return subprocess.run(["bash", str(SKILL_DIR.parent / "issues" / "migrate.sh"), *ex["mig"]], cwd=root).returncode
+
+    def board() -> str:
+        state = subprocess.run(["bash", str(SKILL_DIR / "state.sh")], cwd=root, capture_output=True, text=True)
+        lanes = subprocess.run(["bash", str(SKILL_DIR / "lanes.sh")], cwd=root, input=state.stdout,
+                               capture_output=True, text=True)
+        return lanes.stdout + lanes.stderr
+
+    if not ex["watch"]:
+        print(board(), end="")
+        return 0
+    print("\x1b[?25l\x1b[2J", end="", flush=True)
+    try:
+        while True:
+            print(f"\x1b[H{board()}\x1b[J", end="", flush=True)
+            time.sleep(2)
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        print("\x1b[?25h", end="", flush=True)
 
 
 def main(argv: list[str], *, harness: Harness | None = None, sleep: Callable[[float], None] = time.sleep, **kw) -> int:
