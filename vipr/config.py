@@ -45,3 +45,5 @@ class OrchestratorCliConfig:
     review_plan: bool = True
     # Per-run USD cap (None = unlimited); LLM calls past it raise BudgetExceeded
     max_usd: float | None = None
+    # NDJSON on stdout (usage + result lines); stdout carries nothing else
+    json_output: bool = False

@@ -1,3 +1,5 @@
+import contextlib
+import json
 import logging
 import os
 import signal
@@ -108,7 +110,37 @@ def run_preflight_checks(need_gh: bool) -> None:
             raise RuntimeError(f"{len(errors)} pre-flight check(s) failed — see above")
 
 
+_json_out = None  # real stdout while ``--json`` is active (NDJSON sink), else None
+
+
+def _emit_json(obj: dict) -> None:
+    out = _json_out or sys.stdout
+    out.write(json.dumps(obj, default=str) + "\n")
+    out.flush()
+
+
 def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
+    """Run the orchestrator. Under ``--json`` stdout carries only NDJSON lines."""
+    if not cli_cfg.json_output:
+        _run_orchestrator(cli_cfg)
+        return
+    global _json_out
+    from dataclasses import asdict
+
+    from . import usage
+
+    _json_out = sys.stdout
+    usage.set_sink(lambda ev: _emit_json({"type": "usage", **asdict(ev)}))
+    try:
+        # stray print() calls anywhere in the pipeline go to stderr, not into the stream
+        with contextlib.redirect_stdout(sys.stderr):
+            _run_orchestrator(cli_cfg)
+    finally:
+        usage.set_sink(None)
+        _json_out = None
+
+
+def _run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
     handler = StatusAwareHandler()
     handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
     logging.basicConfig(level=logging.INFO, handlers=[handler])
@@ -309,7 +341,11 @@ def run_orchestrator(cli_cfg: OrchestratorCliConfig) -> None:
 
     engine = Engine(run_task=run_task, state=FileRunStateStore(config.REVIEWS_DIR))
     results = engine.run(tasks, cli_cfg.base_branch, pr_base)
-    _print_report(results)
+    if _json_out is not None:
+        for r in results:
+            _emit_json({"type": "result", **r})
+    else:
+        _print_report(results)
 
 
 def _print_report(results: list[dict]) -> None:

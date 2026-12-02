@@ -65,6 +65,11 @@ def _add_orchestrator_shared_arguments(parser: argparse.ArgumentParser) -> None:
         metavar="FLOAT",
         help="Stop making LLM calls once run cost reaches this many USD (default: no cap)",
     )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="NDJSON on stdout: one usage line per LLM call, one result line per task",
+    )
     parser.add_argument("--only", nargs="+", metavar="ID", help="Run only these task IDs")
     parser.add_argument("--no-check", action="store_true", help="Skip Ollama connectivity check")
     parser.add_argument("--no-tools", action="store_true", help="Skip cycle tool execution")
@@ -379,6 +384,7 @@ def _orchestrator_config_from_namespace(
         threshold=ns.threshold,
         max_cycles=ns.max_cycles,
         max_usd=ns.max_usd,
+        json_output=ns.json,
         only=tup(ns.only),
         no_check=ns.no_check,
         no_tools=ns.no_tools,
