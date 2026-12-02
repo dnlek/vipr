@@ -6,8 +6,6 @@ import signal
 import sys
 from pathlib import Path
 
-from vipr.config import OrchestratorCliConfig
-
 from . import config
 from . import progress as _prog
 from .autodetect import detect_project
@@ -29,6 +27,7 @@ from .llm import check_llm, load_project_docs
 from .pipeline import _maybe_browser_repro, run_ask_qa, run_task, save_task_summary  # noqa: F401
 from .pr_resume import _resume_pr_fix_cycle, resume_open_prs  # noqa: F401
 from .progress import StatusAwareHandler
+from .run_config import OrchestratorCliConfig
 from .sources import (
     GitHubIssuesSource,
     InlineSource,

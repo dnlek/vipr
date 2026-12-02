@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from vipr.config import OrchestratorCliConfig
+from orchestrator.run_config import OrchestratorCliConfig
 
 
 def _add_orchestrator_shared_arguments(parser: argparse.ArgumentParser) -> None:
