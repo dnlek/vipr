@@ -298,6 +298,9 @@ def run(
                     elif gates:
                         say("● blocked: opening /approve; exits when all gates are decided, then ticks resume")
                         session("/approve")
+                    elif _starved(root):
+                        say("● starved: opening /approve; exits when decided, then ticks resume")
+                        session("/approve")
                     else:
                         say("✓ idle: nothing to do")
                         break
@@ -306,7 +309,7 @@ def run(
                         break
                 elif cfg.on_idle == "repl":
                     say("idle")
-                    if gates:
+                    if gates or _starved(root):
                         os.chdir(root)
                         execv("claude", ["claude", *(["--remote-control", cfg.rc if cfg.rc != "1" else f"autopilot-{root.resolve().name}"] if cfg.rc else []), *(["--continue"] if cfg.cont else []), "/approve"])
                     break
@@ -325,6 +328,12 @@ def run(
         except OSError:
             pass
     return 0
+
+
+def _starved(root: Path) -> str:
+    """starved.sh output (blocked steps, no runnable one) for state.sh; '' when none."""
+    st = subprocess.run(["bash", str(SKILL_DIR / "state.sh")], cwd=root, capture_output=True, text=True).stdout
+    return subprocess.run(["bash", str(SKILL_DIR / "starved.sh")], cwd=root, input=st, capture_output=True, text=True).stdout.strip()
 
 
 def _bash_view(cfg: Config, sub: str, ex: dict) -> int:

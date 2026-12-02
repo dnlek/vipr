@@ -80,3 +80,7 @@ def test_hub_rules_ask_user_on_failed_step():
     assert "re-plan" not in hubmod.HUB_RULES
     skill = (SKILL_DIR / "SKILL.md").read_text() if (SKILL_DIR / "SKILL.md").exists() else ""
     assert "re-plans it via" not in skill
+
+
+def test_hub_rules_notify_before_asking():
+    assert "PushNotification" in hubmod.HUB_RULES

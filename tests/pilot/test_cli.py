@@ -145,3 +145,9 @@ def test_reload_when_pilot_file_changes(repo, monkeypatch):
     ev = Events()
     run(Config(root=repo, once=True), Fake(repo), ev, sleep=lambda n: None, say=lambda m: None, reexec=lambda: called.append(1))
     assert called == [1] and any("reload" in line for line in ev.lines)
+
+
+def test_on_idle_ask_with_starved_step_opens_approve(repo):
+    (repo / "todo.md").write_text(TODO.replace("a. [ ]", "a. [~]"))
+    _, _h, _, say = run_loop(repo, out="AUTOPILOT: IDLE", on_idle="ask", once=True)
+    assert "session /approve" in say and not any("nothing to do" in m for m in say)
