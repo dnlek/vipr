@@ -66,10 +66,8 @@ def test_main_chat_opens_session(repo, monkeypatch, capsys):  # noqa: F811
 
 def test_claude_hub_frontend_writes_event(tmp_path):
     (tmp_path / ".autopilot").mkdir()
-    pk = tmp_path / "g1.md"
-    pk.write_text("---\nkind: design\n---\n")
     f = ClaudeHubFrontend(tmp_path)
-    f.ask(pk)
+    f.gates(["g1.md:kind: design"])
     f.notify("hello")
     lines = (tmp_path / ".autopilot/events.log").read_text().splitlines()
     assert "gates waiting (1): g1.md:kind: design" in lines[0] and lines[1].endswith(" hello")
@@ -119,12 +117,8 @@ def test_hub_reports_loop_that_exited(repo, tmp_path, monkeypatch):  # noqa: F81
     assert "loop dead: pid" in _hub_with_dead_loop(repo, tmp_path, monkeypatch, stop=False)
 
 
-def test_hub_silent_on_planned_once_exit(repo, tmp_path, monkeypatch):  # noqa: F811
-    assert "loop dead:" not in _hub_with_dead_loop(repo, tmp_path, monkeypatch, stop=False, argv=["--once", str(repo)])
-
-
-def test_hub_reports_once_loop_that_failed(repo, tmp_path, monkeypatch):  # noqa: F811
-    assert "loop dead: pid" in _hub_with_dead_loop(repo, tmp_path, monkeypatch, stop=False, argv=["--once", str(repo)], code=1)
+def test_hub_reports_loop_that_failed(repo, tmp_path, monkeypatch):  # noqa: F811
+    assert "loop dead: pid" in _hub_with_dead_loop(repo, tmp_path, monkeypatch, stop=False, argv=[str(repo)], code=1)
 
 
 def test_hub_silent_on_loop_exit_when_stopped(repo, tmp_path, monkeypatch):  # noqa: F811

@@ -46,7 +46,7 @@ class Config:
     branch: str = field(default_factory=lambda: _env("BRANCH", "current"))  # current | daily
     on_idle: str = field(default_factory=lambda: _env("ON_IDLE", "ask"))  # quit | repl | ask | wait
     once: bool = field(default_factory=lambda: bool(os.environ.get("ONCE")))
-    rc: str = field(default_factory=lambda: os.environ.get("RC", ""))  # "" off, "1" default name, else the name
+    rc: str = field(default_factory=lambda: "" if os.environ.get("RC", "1") == "0" else os.environ.get("RC", "1"))  # "" off, "1" default name (default on), else the name
     cont: bool = field(default_factory=lambda: bool(os.environ.get("CONT")))
     five_cap: float = field(default_factory=lambda: float(_env("FIVE_CAP", "80")))
     week_cap: float = field(default_factory=lambda: float(_env("WEEK_CAP", "85")))
@@ -56,6 +56,15 @@ class Config:
     budget: float = field(default_factory=lambda: float(_env("TICK_BUDGET", "1.5")))
     sense_budget: float = field(default_factory=lambda: float(_env("SENSE_BUDGET", "0.5")))
     hub: bool = field(default_factory=lambda: bool(os.environ.get("HUB")))
+
+
+def rc_name(cfg: Config) -> str:
+    return f"autopilot-{cfg.root.resolve().name}" if cfg.rc in ("", "1") else cfg.rc
+
+
+def claude_cmd(cfg: Config, *args: str) -> list[str]:
+    """Interactive claude; --remote-control (default on, --no-rc opts out) / --continue."""
+    return ["claude", *(["--remote-control", rc_name(cfg)] if cfg.rc else []), *(["--continue"] if cfg.cont else []), *args]
 
 
 def _git(cfg: Config, *args: str) -> subprocess.CompletedProcess:

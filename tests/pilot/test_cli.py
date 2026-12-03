@@ -73,14 +73,22 @@ def test_loop_once_with_fake_claude(repo, tmp_path, monkeypatch):
     assert not (repo / ".autopilot/loop.pid").exists()
 
 
-def test_once_without_subcommand_runs_loop_and_no_hub(repo, monkeypatch):
+def test_once_without_loop_is_usage_error_and_ticks_nothing(repo, monkeypatch, capsys):
     ticks, started = [], []
-    real = cli.pass_once
-    monkeypatch.setattr(cli, "pass_once", lambda *a, **k: ticks.append(1) or real(*a, **k))
+    monkeypatch.setattr(cli, "pass_once", lambda *a, **k: ticks.append(1))
     monkeypatch.setattr("vipr.pilot.hub.hub", lambda *a, **k: started.append(a) or 0)
-    monkeypatch.setattr(os, "execvp", lambda *a: started.append(a) or 1 / 0)
-    assert main(["--once", str(repo)], harness=Fake(repo, "AUTOPILOT: WORKED"), sleep=lambda s: None) == 0
-    assert ticks == [1] and started == []
+    assert main(["--once", str(repo)], harness=Fake(repo, "AUTOPILOT: WORKED"), sleep=lambda s: None) == 2
+    assert "use vipr pilot loop --once" in capsys.readouterr().err
+    assert ticks == [] and started == []
+
+
+def test_once_env_without_loop_is_usage_error(repo, monkeypatch):
+    monkeypatch.setenv("ONCE", "1")
+    assert main([str(repo)]) == 2
+
+
+def test_bare_is_hub():
+    assert cli.parse(["."])[0] == "hub"
 
 
 def test_on_idle_quit_exits_after_one_idle_tick(repo):
@@ -107,6 +115,29 @@ def test_on_idle_wait_sleeps_idle_sleep_then_stop_file_ends(repo):
     h = Fake(repo, "AUTOPILOT: IDLE")
     run(cfg, h, Events(), sleep=lambda n: (sleeps.append(n), (repo / ".autopilot/STOP").touch()), say=lambda m: None, reexec=lambda: None)
     assert sleeps == [77] and len(h.prompts) == 1
+
+
+def test_hub_gates_go_through_frontend_once_per_distinct_set(repo):
+    (repo / ".autopilot/gates").mkdir()
+    (repo / ".autopilot/gates/g1.md").write_text("---\nkind: approve\n---\n")
+    (repo / ".autopilot/gates/1-a.md").write_text("---\nkind: needs user\n---\n")  # what the idle pass would write itself
+    seen, sleeps = [], []
+
+    class FE:
+        def notify(self, line):
+            pass
+
+        def gates(self, items):
+            seen.append(items)
+
+    def sleep(n):
+        sleeps.append(n)
+        if len(sleeps) == 2:
+            (repo / ".autopilot/STOP").touch()
+
+    cfg = Config(root=repo, on_idle="wait", hub=True, idle_sleep=1)
+    run(cfg, Fake(repo, "AUTOPILOT: IDLE"), Events(), sleep=sleep, say=lambda m: None, reexec=lambda: None, idle_set=True, frontend=FE())
+    assert len(sleeps) == 2 and seen == [["1-a.md:kind: needs user", "g1.md:kind: approve"]]
 
 
 def test_limit_error_sleeps_limit_sleep(repo):
@@ -179,3 +210,25 @@ def test_main_view_subcommands(repo, capsys, monkeypatch):
     assert "<h2>Done " in (repo / ".autopilot/board.html").read_text()
     assert main(["starved", str(repo)]) == 0
     capsys.readouterr()
+
+
+def test_rc_default_on_and_opt_out(monkeypatch):
+    from vipr.pilot.loop import claude_cmd
+
+    monkeypatch.delenv("RC", raising=False)
+    cfg = parse([])[1]
+    assert cfg.rc == "1"
+    assert claude_cmd(cfg, "/approve")[:3] == ["claude", "--remote-control", f"autopilot-{cfg.root.resolve().name}"]
+    off = parse(["--no-rc"])[1]
+    assert off.rc == "" and "--remote-control" not in claude_cmd(off, "/approve")
+    assert parse(["--rc=foo"])[1].rc == "foo"
+    monkeypatch.setenv("RC", "0")
+    assert parse([])[1].rc == ""
+    monkeypatch.setenv("RC", "bar")
+    assert parse([])[1].rc == "bar"
+
+
+def test_help_has_no_stale_lines(capsys):
+    assert main(["-h"]) == 0
+    o = capsys.readouterr().out
+    assert "not ported yet" not in o and "--no-rc" in o

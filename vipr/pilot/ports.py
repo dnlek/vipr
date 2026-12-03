@@ -38,11 +38,11 @@ class Frontend(Protocol):
 
     def notify(self, line: str) -> None: ...
 
-    def ask(self, packet: Path) -> None: ...
+    def gates(self, items: list[str]) -> None: ...
 
 
 class ClaudeHubFrontend:
-    """Claude hub: events land in events.log (the hub's Monitor); a gate packet becomes a `gates waiting` event."""
+    """Claude hub: events land in events.log (the hub's Monitor); waiting gates become a `gates waiting` event."""
 
     def __init__(self, root: Path | str = ".") -> None:
         self.log = EventsLog(root)
@@ -50,9 +50,8 @@ class ClaudeHubFrontend:
     def notify(self, line: str) -> None:
         self.log.event(line)
 
-    def ask(self, packet: Path) -> None:
-        kind = next((ln for ln in packet.read_text(encoding="utf-8").splitlines() if ln.startswith("kind:")), "kind:")
-        self.notify(f"gates waiting (1): {packet.name}:{kind} -> /approve now for non-design, ask /design (Design now / Later) for kind design")
+    def gates(self, items: list[str]) -> None:
+        self.notify(f"gates waiting ({len(items)}): {';'.join(items)} -> /approve now for non-design, ask /design (Design now / Later) for kind design")
 
 
 class EventsLog:

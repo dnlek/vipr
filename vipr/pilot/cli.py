@@ -18,8 +18,8 @@ from pathlib import Path
 from . import gates
 from .claude import ClaudeHarness
 from .limits import pct, reset_in
-from .loop import SKILL_DIR, Config, LoopMemory, _today, _usage, clear_slots, pass_once
-from .ports import EventsLog, Harness, Sink
+from .loop import SKILL_DIR, Config, LoopMemory, _today, _usage, claude_cmd, clear_slots, pass_once
+from .ports import ClaudeHubFrontend, EventsLog, Frontend, Harness, Sink
 from .release import ci_init, deliver, stack
 from .sched import pick
 from .sense import SenseError, gitscan, sense
@@ -41,16 +41,18 @@ USAGE = """Usage: vipr pilot [hub|loop|init|status|tasks|state|ui|migrate|chat|h
   starved               candidates for /approve when no step is runnable: <id>|<name>|<kind>|unlocks N
   ui [--port N]         serve the live pipeline view over http (prints URL with key; default port 8787)
   migrate [--create [--yes]|--rewrite [--apply]]  dry run: map todo.md #ids to issues
-  hub (default)         always-on remote-control session + background tick loop (not ported yet, step h)
-  chat                  open a session any time (not ported yet, step h)
+  hub (default)         always-on remote-control session + background tick loop: events stream into it,
+                        type there (phone ok) to /todo, /design, /approve; exit it to stop [HUB_MODEL=sonnet] [HUB_COMPACT_PCT=30]
+  chat                  open a session any time (remote-control, phone-reachable): /todo to add work, /design to design
   loop                  plain tick loop, no session. Stop: touch .autopilot/STOP
                         Run one tick past a usage cap: touch .autopilot/FORCE (or /tick force)
 
 Options (each overrides the env var in brackets):
   --branch current|daily  current: work on the checked-out branch (default); daily: switch to autopilot/<date> [BRANCH]
   --on-idle quit|repl|ask|wait  when nothing to do (default ask) [ON_IDLE]
-  --once                  single tick [ONCE=1]
-  --rc[=NAME]             start interactive sessions with remote control [RC=1|NAME]
+  --once                  single tick (with loop) [ONCE=1]
+  --rc[=NAME]             remote control session name (default on, name autopilot-<dir>) [RC=1|NAME]
+  --no-rc                 local-only sessions [RC=0]
   --continue              resume the last claude session in this folder in those sessions [CONT=1]
   --five-cap PCT          pause until reset at this % of the 5h window (default 80) [FIVE_CAP]
   --week-cap PCT          same for the weekly window (default 85) [WEEK_CAP]
@@ -94,6 +96,8 @@ def parse(argv: list[str]) -> tuple[str, Config, dict]:
             cfg.once = True
         elif a in ("--create", "--yes", "--rewrite", "--apply"):
             ex["mig"].append(a)
+        elif a == "--no-rc":
+            cfg.rc = ""
         elif a == "--rc":
             cfg.rc = "1"
         elif a.startswith("--rc="):
@@ -121,8 +125,10 @@ def parse(argv: list[str]) -> tuple[str, Config, dict]:
             d = a
         i += 1
     cfg.root = Path(d)
-    if not sub and not plain and not cfg.once:  # --once alone: one tick, no hub (its claude would hang headless)
+    if not sub and not plain:
         sub = "hub"
+    if cfg.once and sub in ("hub", "chat"):
+        raise UsageError("--once runs one tick: use vipr pilot loop --once")
     return sub, cfg, ex
 
 
@@ -156,8 +162,7 @@ def _session(cfg: Config, prompt: str | None = None) -> None:
     a = cfg.root / ".autopilot"
     done = a / "session.done"
     done.unlink(missing_ok=True)
-    name = f"autopilot-{cfg.root.resolve().name}" if cfg.rc in ("", "1") else cfg.rc
-    cmd = ["claude", *(["--remote-control", name] if cfg.rc else []), *(["--continue"] if cfg.cont else []), *([prompt] if prompt else [])]
+    cmd = claude_cmd(cfg, *([prompt] if prompt else []))
     tty = Path("/dev/tty")
     p = subprocess.Popen(cmd, cwd=cfg.root, stdin=tty.open() if tty.exists() else None)
     stop = threading.Event()
@@ -222,8 +227,11 @@ def run(
     execv: Callable[..., None] | None = None,
     reexec: Callable[[], None] = _reexec,
     idle_set: bool = False,
+    frontend: Frontend | None = None,
 ) -> int:
     """The `loop()` body (:172-268). Returns the process exit code."""
+    if frontend is None and cfg.hub:
+        frontend = ClaudeHubFrontend(cfg.root)
     root = cfg.root
     a = root / ".autopilot"
     a.mkdir(exist_ok=True)
@@ -287,7 +295,7 @@ def run(
             else:
                 gates = _gates(a)
                 if cfg.on_idle == "wait":
-                    if cfg.hub:  # tell the hub once per distinct gate set, then sleep until WAKE or IDLE_SLEEP
+                    if cfg.hub and frontend:  # tell the hub once per distinct gate set, then sleep until WAKE or IDLE_SLEEP
                         later = set()
                         if (a / "gates.later").is_file():
                             later = {ln.split(" ")[0].removesuffix(".md") for ln in (a / "gates.later").read_text().splitlines()}
@@ -300,7 +308,7 @@ def run(
                                     break
                         gs = "\n".join(items)
                         if gs and gs != lastg:
-                            sink.event(f"gates waiting ({len(items)}): {';'.join(items)} -> /approve now for non-design, ask /design (Design now / Later) for kind design")
+                            frontend.gates(items)
                         lastg = gs
                         wake_sleep(root, cfg.idle_sleep if idle_set else 900, sleep)
                     else:
@@ -325,7 +333,7 @@ def run(
                     say("idle")
                     if gates or _starved(root):
                         os.chdir(root)
-                        execv("claude", ["claude", *(["--remote-control", cfg.rc if cfg.rc != "1" else f"autopilot-{root.resolve().name}"] if cfg.rc else []), *(["--continue"] if cfg.cont else []), "/approve"])
+                        execv("claude", claude_cmd(cfg, "/approve"))
                     break
                 else:
                     say("idle: nothing to do (--on-idle ask|wait|repl)")
