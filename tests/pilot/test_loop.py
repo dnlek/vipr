@@ -111,7 +111,11 @@ def _stubs(tmp_path, monkeypatch, **scripts):
 
 
 def test_sense_lane_passes_playwright_tools(repo, tmp_path, monkeypatch):
-    _stubs(tmp_path, monkeypatch, **{"due.sh": "echo s1\n", "sense.sh": "echo llm\n"})
+    _stubs(tmp_path, monkeypatch)
+    monkeypatch.setattr(loop, "sense", lambda root, skill, name: "llm")
+    (repo / ".autopilot" / "sensors").mkdir()
+    (repo / ".autopilot" / "sensors" / "s1.sh").write_text("")
+    (repo / ".autopilot" / "config.json").write_text('{"sensors":{"s1":"daily"}}')
     h = Fake(repo)
     pass_once(Config(root=repo), h, Events())
     assert h.prompts[0] == "/autopilot sense s1" and h.extra[0] == loop.PW
@@ -119,7 +123,8 @@ def test_sense_lane_passes_playwright_tools(repo, tmp_path, monkeypatch):
 
 
 def test_hub_runs_ready_after_tick(repo, tmp_path, monkeypatch):
-    _stubs(tmp_path, monkeypatch, **{"ready.sh": "echo 'ready: #1'\n"})
+    _stubs(tmp_path, monkeypatch)
+    monkeypatch.setattr(loop, "ready", lambda root: ["ready: #1"])
     ev = Events()
     pass_once(Config(root=repo, hub=True), Fake(repo), ev)
     assert ev.lines.count("ready: #1") == 2  # before and after the tick
@@ -138,19 +143,36 @@ def test_queued_merge_runs_before_tick(repo, tmp_path, monkeypatch):
 
 
 def test_tidy_event_only_when_changes(repo, tmp_path, monkeypatch):
-    _stubs(tmp_path, monkeypatch, **{"tidy.sh": "echo '3 changes'\n"})
+    _stubs(tmp_path, monkeypatch)
+    monkeypatch.setattr(loop, "tidy", lambda root: "3 changes")
     ev = Events()
     pass_once(Config(root=repo), Fake(repo), ev)
     assert "tidy: 3 changes" in ev.lines
-    (tmp_path / "skill" / "tidy.sh").write_text("echo 0\n")
+    monkeypatch.setattr(loop, "tidy", lambda root: "0 changes")
     ev = Events()
     pass_once(Config(root=repo), Fake(repo), ev)
     assert not any(line.startswith("tidy:") for line in ev.lines)
 
 
 def test_gitscan_deduped(repo, tmp_path, monkeypatch):
-    _stubs(tmp_path, monkeypatch, **{"gitscan.sh": "echo 'git: 2 stale'\n"})
+    _stubs(tmp_path, monkeypatch)
+    monkeypatch.setattr(loop, "gitscan", lambda root: "git: 2 stale")
     ev = Events()
     for _ in range(2):
         pass_once(Config(root=repo), Fake(repo), ev)
     assert ev.lines.count("git: 2 stale") == 1
+
+
+def test_broken_sensor_does_not_stop_tick(repo, tmp_path, monkeypatch):
+    _stubs(tmp_path, monkeypatch)
+
+    def boom(root, skill, name):
+        raise loop.SenseError("no sensor s1")
+
+    monkeypatch.setattr(loop, "sense", boom)
+    (repo / ".autopilot" / "sensors").mkdir()
+    (repo / ".autopilot" / "sensors" / "s1.sh").write_text("")
+    (repo / ".autopilot" / "config.json").write_text('{"sensors":{"s1":"daily"}}')
+    h = Fake(repo)
+    assert pass_once(Config(root=repo), h, Events()) == "WORKED"
+    assert h.prompts == ["/autopilot picked: #1 a"]

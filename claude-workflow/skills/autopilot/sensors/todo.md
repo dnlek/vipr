@@ -5,4 +5,4 @@ Read-only. Read ONLY `todo.md` sections `## Plan` and `## Questions`. Report (ki
 - steps missing `Test:` or `Done when:` → fix: note op (do not rewrite the step text).
 - `needs <letter>` pointing at a step letter that does not exist in that item → fix: note op, or `{"op":"skip","id":"#12 b"}` (step id = `#N letter`).
 - `## Questions` entries already answered in the item text → fix: note op saying which entry to drop.
-`fix` must be one `reorder.sh` board op as JSON (`move`, `note` or `skip`; shape in the `reorder.sh` header), e.g. `{"op":"note","text":"#12: step b has no Test:"}`. `where` = `todo.md:<line>`. Skip items marked `[x]`. Max 5 findings.
+`fix` must be one board op as JSON (`move`, `note` or `skip`; shape in the `vipr/pilot/upkeep.py` docstring, applied by `vipr pilot reorder`), e.g. `{"op":"note","text":"#12: step b has no Test:"}`. `where` = `todo.md:<line>`. Skip items marked `[x]`. Max 5 findings.

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import datetime
 import json
 import os
@@ -14,11 +13,15 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .gates import allowed as _allowed
+from .gates import drain, due, permgate, perms_text, ready, starved
 from .limits import pct, reset_in
 from .ports import Harness, Sink
 from .sched import pick
+from .sense import SenseError, gitscan, sense
 from .state import build_state
 from .todo import parse
+from .upkeep import reorder, tidy
 
 _PW = "mcp__plugin_playwright_playwright__browser_"
 PW = [_PW + n for n in (
@@ -53,18 +56,6 @@ class Config:
     budget: float = field(default_factory=lambda: float(_env("TICK_BUDGET", "1.5")))
     sense_budget: float = field(default_factory=lambda: float(_env("SENSE_BUDGET", "0.5")))
     hub: bool = field(default_factory=lambda: bool(os.environ.get("HUB")))
-
-
-def _sh(cfg: Config, script: str, *args: str, stdin: str | None = None) -> str:
-    """Run a not-yet-ported helper from the skill dir in the project root; stdout, "" on any failure."""
-    try:
-        p = subprocess.run(
-            ["bash", str(SKILL_DIR / script), *args],
-            cwd=cfg.root, input=stdin, capture_output=True, text=True, timeout=300,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return p.stdout
 
 
 def _git(cfg: Config, *args: str) -> subprocess.CompletedProcess:
@@ -138,24 +129,6 @@ def reask(mem: LoopMemory, root: Path, n: int) -> None:
     (a / "reask.ts").touch()
 
 
-def _allowed(root: Path, c: str) -> bool:
-    """True when a project allow rule (.autopilot/allow.txt, .claude/settings{,.local}.json) covers `Bash(c *)`; perms.sh `covered` port."""
-    pats: list[str] = []
-    with contextlib.suppress(OSError):
-        pats += (root / ".autopilot" / "allow.txt").read_text().split("\n")
-    for f in ("settings.json", "settings.local.json"):
-        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
-            pats += json.loads((root / ".claude" / f).read_text())["permissions"]["allow"]
-    # shortcut: allow.base not read (it covers pytest/grep, which the advice text still names); upgrade with perms.sh port in step k
-    for p in pats:
-        if not (isinstance(p, str) and p.startswith("Bash(") and p.endswith(")")):
-            continue
-        b = p[5:-1].replace(":*", " *")
-        if (b.endswith("*") and f"{c} ".startswith(b[:-1])) or b == c:
-            return True
-    return False
-
-
 def why_idle(mem: LoopMemory, root: Path, sink: Sink, raw: Path, out: str, pk: str) -> None:
     """Port of why_idle (:76): one-line reason a tick ran nothing -> .autopilot/why-idle, one event per distinct text, gate packets."""
     a = root / ".autopilot"
@@ -181,7 +154,7 @@ def why_idle(mem: LoopMemory, root: Path, sink: Sink, raw: Path, out: str, pk: s
     if not c and not nodeny:  # wider net: backticked command-like tokens on denied / permission / approval lines
         d = [ln for ln in (rawt + "\n" + out + "\n").split("\n") if _WIDE.search(ln)]
         if d:
-            first = (_sh(Config(root=root), "perms.sh", "--text", stdin="\n".join(d) + "\n").splitlines() or [""])[0]  # shortcut: calls perms.sh, port in step k
+            first = (perms_text(root, "\n".join(d) + "\n") or [""])[0]
             c = re.sub(r" \*\)$", "", re.sub(r"^Bash\(", "", first))
             if not c:
                 c, kind = f"step {sid.removeprefix('#')}", "needs user"
@@ -235,8 +208,8 @@ def _starved(cfg: Config, mem: LoopMemory, sink: Sink, state: dict) -> None:
             if m.group(1) <= cutoff:
                 continue
         later.add(k)
-    raw = _sh(cfg, "starved.sh", stdin=json.dumps(state))  # shortcut: calls starved.sh, port in step k
-    rows = [ln.split("|") for ln in raw.split("\n") if ln.split("|")[0] not in later]
+    raw = starved(cfg.root, state)
+    rows = [ln.split("|") for ln in raw if ln.split("|")[0] not in later]
     rows = [r + [""] * (3 - len(r)) for r in rows if "".join(r).strip()]
     st = "; ".join(f"{r[0]} {r[1]} [{r[2]}]" for r in rows)
     ids = sorted({r[0] for r in rows if r[0].strip()})
@@ -290,32 +263,35 @@ def pass_once(cfg: Config, harness: Harness, sink: Sink, mem: LoopMemory | None 
         sink.event(f"release: {k} finished (see log.md)")
         qf.unlink(missing_ok=True)
     if cfg.hub:
-        for ln in _sh(cfg, "ready.sh").splitlines():  # shortcut: calls ready.sh, port in step k
+        for ln in ready(root):
             sink.event(ln)
     ed = a / "commands" / "edits.jsonl"
     if ed.is_file() and ed.stat().st_size:
-        sink.event(f"board: {_sh(cfg, 'reorder.sh').strip()}")  # shortcut: calls reorder.sh, port in step k
+        sink.event(f"board: {reorder(root)}")
     # tidy todo.md before the tick; gitscan once per pass, deduped (an empty line resets)
-    tl = (_sh(cfg, "tidy.sh").split() or ["0"])[0]  # shortcut: calls tidy.sh, port in step k
+    tl = tidy(root).split()[0]
     if tl.isdigit() and int(tl) > 0:
         sink.event(f"tidy: {tl} changes")
-    gs = (_sh(cfg, "gitscan.sh").splitlines() or [""])[0]  # shortcut: calls gitscan.sh, port in step k
+    gs = gitscan(root)
     if gs and gs != _LAST_GS.get(str(root), ""):
         sink.event(gs)
     _LAST_GS[str(root)] = gs
-    _sh(cfg, "ready.sh", "drain")  # shortcut: calls ready.sh, port in step k
+    drain(root, SKILL_DIR)
     # sense lane: one due sensor per pass, with a free slot and 5h usage under the cap
     today = _today()
     state = build_state(root, today, now)
-    sn = (_sh(cfg, "due.sh").splitlines() or [""])[0]  # shortcut: calls due.sh, port in step k
+    sn = (due(root, SKILL_DIR) or [""])[0]
     if sn and u5 < cfg.five_cap and len(state["running"]) < state["slots"]:
-        r = (_sh(cfg, "sense.sh", sn).strip().splitlines() or [""])[-1]  # shortcut: calls sense.sh, port in step k
+        try:
+            r = sense(root, SKILL_DIR, sn)
+        except (SenseError, OSError, ValueError):
+            r = ""  # a broken sensor must not stop the tick; due() keeps offering it
         if r == "static 0":
             sink.event(f"sense: {sn} clean")
         elif r.startswith("static ") or r == "llm":
             harness.run(f"/autopilot sense {sn}", budget=cfg.sense_budget, on_event=sink.event, extra_tools=PW)
             sink.event(f"sense: {sn} → {r.removeprefix('static ')} findings")
-    for ln in _sh(cfg, "permgate.sh").splitlines():  # shortcut: calls permgate.sh, port in step k
+    for ln in permgate(root, today, now):
         sink.event(f"permission needed: {ln.split(None, 1)[-1]}")
     state = build_state(root, today, now)
     steps = {s.id: s for it in parse((root / "todo.md").read_text() if (root / "todo.md").is_file() else "", today, root=root) for s in it.steps}
@@ -335,7 +311,7 @@ def pass_once(cfg: Config, harness: Harness, sink: Sink, mem: LoopMemory | None 
     if any(k in last for k in ("STOP", "fail", "blocked", "review")):
         sink.event(f"tick: {last.removeprefix('AUTOPILOT: ')} (5h {u5:g}% wk {u7:g}%)")
     if cfg.hub:
-        for ln in _sh(cfg, "ready.sh").splitlines():  # shortcut: calls ready.sh, port in step k
+        for ln in ready(root):
             sink.event(ln)
     if cfg.hub:
         _starved(cfg, mem, sink, build_state(root, today, now))
