@@ -34,10 +34,17 @@ orchestrator/tools/_constants.py  refs=0.03493 kw=0
 
 ## Quick start
 
-Requirements: Python 3.11+, [uv](https://docs.astral.sh/uv/), a running [Ollama](https://ollama.com) (`ollama serve`) for the default provider, and [gh](https://cli.github.com) logged in (`gh auth login`) if you want PRs.
+Requirements: git. The installer sets up [uv](https://docs.astral.sh/uv/) (and Python 3.11+) for you. Optional: [Ollama](https://ollama.com) (`ollama serve`) for local models and embeddings, the `claude` CLI (detected by `vipr init`, which can then install vipr's Claude Code skills), [gh](https://cli.github.com) logged in (`gh auth login`) for PRs.
 
 ```bash
-git clone <this-repo-url> vipr
+curl -fsSL https://raw.githubusercontent.com/dnlek/vipr/main/install.sh | sh
+vipr init
+```
+
+Development from a clone:
+
+```bash
+git clone https://github.com/dnlek/vipr vipr
 cd vipr
 uv sync
 uv run vipr pilot --help
@@ -90,7 +97,6 @@ Review options (`[review]`):
 
 ```bash
 uv run pytest -q                  # Python tests
-bash claude-workflow/skills/autopilot/test/*.test.sh   # shell tests for claude-workflow (see below)
 uv run ruff check .               # lint (currently reports existing errors)
 ```
 

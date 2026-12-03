@@ -109,7 +109,12 @@ def main(argv: list[str] | None = None) -> None:
 
         sys.exit(pilot_main(argv_list[1:]))
 
-    sys.exit("usage: vipr {pilot,tool} ...")
+    if argv_list and argv_list[0] == "init":
+        from vipr.init import main as init_main
+
+        sys.exit(init_main(argv_list[1:]))
+
+    sys.exit("usage: vipr {init [--yes] [--force],pilot,tool} ...")
 
 
 if __name__ == "__main__":
