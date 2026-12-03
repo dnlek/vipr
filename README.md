@@ -1,3 +1,5 @@
+<p align="center"><img src="design/logo/vipr-lockup.png" alt="vipr" width="480"></p>
+
 # Vipr
 
 Vipr is the agent harness behind `vipr pilot`: provider clients, a ReAct tool loop, and a retrieval stack (index, vector search, repo map). The issue-to-PR pipeline was removed; `vipr` now has two subcommands, `vipr pilot` and `vipr tool`.

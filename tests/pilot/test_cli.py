@@ -232,3 +232,13 @@ def test_help_has_no_stale_lines(capsys):
     assert main(["-h"]) == 0
     o = capsys.readouterr().out
     assert "not ported yet" not in o and "--no-rc" in o
+
+
+def test_banner_only_on_tty(capsys):
+    import io
+
+    from vipr.pilot.banner import banner, show
+
+    show(io.StringIO())  # not a tty: silent
+    assert capsys.readouterr().out == ""
+    assert "◆" in banner(color=False) and "\x1b[" not in banner(color=False)

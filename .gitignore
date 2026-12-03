@@ -9,3 +9,5 @@ vipr.egg-info/
 .superpowers/
 node_modules/
 tasks.json
+.env
+.env.local

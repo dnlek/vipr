@@ -463,6 +463,10 @@ def main(argv: list[str], *, harness: Harness | None = None, sleep: Callable[[fl
         return 0
     if not cfg.root.is_dir():
         return 1
+    if sub in ("hub", "chat", "loop"):
+        from .banner import show
+
+        show()
     if sub in ("hub", "chat"):
         from . import hub as _hub
 
