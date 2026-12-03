@@ -58,5 +58,5 @@ def test_doc_retrieve_uses_index(tmp_path, monkeypatch):
     _repo(tmp_path)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(config, "PROJECT_CONTEXT", "CTX")
-    monkeypatch.setattr(index, "ollama_embed", fake_embed)
+    monkeypatch.setattr(index, "default_embedder", lambda: fake_embed)
     assert "zoo.md:" in doc_retrieve("zebra")

@@ -9,11 +9,11 @@ import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 
-import requests
 import tiktoken
 
 from . import config
 from .chunking import assign_chunk_indices, build_chunk_specs
+from .providers import resolve_provider_module
 
 log = logging.getLogger(__name__)
 
@@ -22,7 +22,6 @@ Embedder = Callable[[list[str]], list[list[float]]]
 INDEX_DB = Path(".vipr") / "retrieval.db"
 CHUNK_MAX_TOKENS = 512
 CHUNK_OVERLAP_TOKENS = 64
-EMBED_BATCH = 32
 _SUFFIXES = {".py", ".md", ".toml", ".txt", ".rst", ".js", ".ts", ".tsx", ".json", ".yaml", ".yml"}
 _SKIP_DIRS = {"__pycache__", ".venv", "venv", "node_modules", ".git", ".tox", "dist", "build"}
 _MAX_FILE_BYTES = 1_000_000
@@ -43,22 +42,12 @@ CREATE INDEX IF NOT EXISTS chunks_hash ON chunks(hash, model);
 """
 
 
-def ollama_embed(texts: list[str]) -> list[list[float]]:
-    """Embed *texts* with ``config.EMBED_MODEL`` via Ollama ``/api/embed``."""
-    out: list[list[float]] = []
-    url = f"{config.OLLAMA_URL.rstrip('/')}/api/embed"
-    for i in range(0, len(texts), EMBED_BATCH):
-        r = requests.post(
-            url,
-            json={"model": config.EMBED_MODEL, "input": texts[i : i + EMBED_BATCH]},
-            timeout=120,
-        )
-        r.raise_for_status()
-        embs = r.json().get("embeddings")
-        if not isinstance(embs, list) or len(embs) != len(texts[i : i + EMBED_BATCH]):
-            raise ValueError("ollama /api/embed returned unexpected embeddings")
-        out.extend([float(x) for x in e] for e in embs)
-    return out
+def default_embedder() -> Embedder:
+    """Embedder from ``[llm.embed]``: provider ``embed`` with ``config.EMBED_MODEL``."""
+    mod = resolve_provider_module(config.EMBED_PROVIDER)
+    if not hasattr(mod, "embed"):
+        raise RuntimeError(f"embed provider {config.EMBED_PROVIDER!r} does not support embeddings")
+    return lambda texts: mod.embed(texts, model=config.EMBED_MODEL)
 
 
 def _pack(vec: list[float]) -> bytes:
@@ -95,7 +84,7 @@ def build_index(repo_root: Path | str, embed: Embedder | None = None) -> dict[st
     already stored, drop rows for chunks no longer present. Returns counts.
     """
     root = Path(repo_root).resolve()
-    embed = embed or ollama_embed
+    embed = embed or default_embedder()
     model = config.EMBED_MODEL
     enc = _encoding()
     db = root / INDEX_DB

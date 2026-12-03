@@ -115,6 +115,12 @@ def apply_llm_config_section(
     prov = str(llm_cfg.get("provider", env_provider or config.LLM_PROVIDER)).strip().lower()
     config.LLM_PROVIDER = prov or config.DEFAULT_LLM_PROVIDER
 
+    emb = llm_cfg.get("embed")
+    if not isinstance(emb, dict):
+        emb = {}
+    config.EMBED_PROVIDER = str(emb.get("provider") or "ollama").strip().lower()
+    config.EMBED_MODEL = str(emb.get("model") or config.DEFAULT_EMBED_MODEL).strip()
+
     api = llm_cfg.get("api_keys")
     if isinstance(api, dict):
         merged = dict(config.LLM_API_KEYS)

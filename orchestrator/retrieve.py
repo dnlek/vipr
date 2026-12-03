@@ -81,7 +81,7 @@ def hybrid_search(
         return ""
     rankings = [bm25_rank(query, [r["text"] for r in rows])]
     try:
-        qvec = (embed or index.ollama_embed)([query])[0]
+        qvec = (embed or index.default_embedder())([query])[0]
         rankings.append(cosine_rank(qvec, [r["vector"] for r in rows]))
     except Exception as e:
         log.warning("retrieve: query embedding failed (%s); BM25 only", e)

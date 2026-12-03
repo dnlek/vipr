@@ -99,6 +99,7 @@ LLM_API_KEYS: dict[str, str] = {}
 # [llm.roles.<name>] with optional provider + model;
 # roles: planner, implement, review, ask, fix, tool_fix, edit, vision
 LLM_ROLE_OVERRIDES: dict[str, dict[str, str]] = {}
+EMBED_PROVIDER: str = "ollama"
 EMBED_MODEL: str = DEFAULT_EMBED_MODEL
 MAX_CYCLES: int = DEFAULT_MAX_CYCLES
 THRESHOLD: float = DEFAULT_THRESHOLD

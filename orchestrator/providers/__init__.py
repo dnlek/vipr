@@ -22,9 +22,12 @@ PROVIDER_ALIASES: dict[str, str] = {
     "ollama": "ollama",
     "local": "ollama",
     "openrouter": "openrouter",
+    "claude-cli": "claude-cli",
+    "claude_cli": "claude-cli",
+    "claude-code": "claude-cli",
 }
 
-_CANONICAL = frozenset({"ollama", "openai", "anthropic", "google", "openrouter"})
+_CANONICAL = frozenset({"ollama", "openai", "anthropic", "google", "openrouter", "claude-cli"})
 
 
 def normalize_llm_provider_id(raw: str) -> str:
@@ -67,6 +70,10 @@ def resolve_provider_module(explicit_provider: str | None = None) -> ModuleType:
         return mod
     if name == "openrouter":
         from . import openrouter as mod
+
+        return mod
+    if name == "claude-cli":
+        from . import claude_cli as mod
 
         return mod
     from . import ollama as mod

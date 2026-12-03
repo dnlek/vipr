@@ -53,3 +53,36 @@ def test_edit_embeds_only_changed_and_removes_stale(tmp_path):
     index.build_index(root, embed=fake)
     assert fake.calls == []
     assert {r["path"] for r in index.load_vectors(root)} == {"a.py"}
+
+
+def test_default_embedder_uses_llm_embed_section(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from orchestrator import config
+    from orchestrator.llm_roles import apply_llm_config_section
+
+    posted = {}
+
+    def post(url, json, timeout):
+        posted.update(url=url, json=json)
+        r = MagicMock()
+        r.json.return_value = {"embeddings": [[1, 2]] * len(json["input"])}
+        return r
+
+    monkeypatch.setattr("requests.post", post)
+    monkeypatch.setattr(config, "EMBED_PROVIDER", "ollama")
+    monkeypatch.setattr(config, "EMBED_MODEL", config.DEFAULT_EMBED_MODEL)
+    apply_llm_config_section({"embed": {"provider": "ollama", "model": "x"}})
+    assert index.default_embedder()(["a"]) == [[1.0, 2.0]]
+    assert posted["json"]["model"] == "x"
+    assert posted["url"].endswith("/api/embed")
+
+
+def test_default_embedder_provider_without_embed_errors(monkeypatch):
+    import pytest
+
+    from orchestrator import config
+
+    monkeypatch.setattr(config, "EMBED_PROVIDER", "anthropic")
+    with pytest.raises(RuntimeError, match="anthropic"):
+        index.default_embedder()

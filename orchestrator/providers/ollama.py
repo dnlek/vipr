@@ -13,6 +13,23 @@ from .base import ChatResult, split_data_uri
 
 log = logging.getLogger(__name__)
 
+EMBED_BATCH = 32
+
+
+def embed(texts: list[str], *, model: str) -> list[list[float]]:
+    """Embed *texts* with *model* via Ollama ``/api/embed``, in batches of ``EMBED_BATCH``."""
+    out: list[list[float]] = []
+    url = f"{config.OLLAMA_URL.rstrip('/')}/api/embed"
+    for i in range(0, len(texts), EMBED_BATCH):
+        batch = texts[i : i + EMBED_BATCH]
+        r = requests.post(url, json={"model": model, "input": batch}, timeout=120)
+        r.raise_for_status()
+        embs = r.json().get("embeddings")
+        if not isinstance(embs, list) or len(embs) != len(batch):
+            raise ValueError("ollama /api/embed returned unexpected embeddings")
+        out.extend([float(x) for x in e] for e in embs)
+    return out
+
 
 def _assistant_text_from_chat_response(data: dict) -> str:
     """
