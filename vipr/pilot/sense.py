@@ -1,5 +1,5 @@
 # ruff: noqa: E501
-"""Sense and gitscan: port of the bash sense and gitscan scripts (claude-workflow/skills/autopilot).
+"""Sense and gitscan: port of the bash sense and gitscan scripts (claude-workflow/skills/pilot).
 
 Same files under .autopilot/, same output lines, same edge cases. Each helper takes the project root; none reads the process cwd.
 Sensor plugins stay files (sensors/<name>.sh|md, repo override .autopilot/sensors/); a sensor's .sh still runs with bash.

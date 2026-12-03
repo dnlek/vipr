@@ -1,11 +1,13 @@
 # ruff: noqa: E501
-"""`vipr pilot`: port of autopilot.sh's option parser, subcommands and run loop (:4-56, :133-170, :251-306)."""
+"""`vipr pilot`: port of the former bash driver's option parser, subcommands and run loop."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import threading
@@ -18,13 +20,17 @@ from .claude import ClaudeHarness
 from .limits import pct, reset_in
 from .loop import SKILL_DIR, Config, LoopMemory, _today, _usage, clear_slots, pass_once
 from .ports import EventsLog, Harness, Sink
+from .release import ci_init, deliver, stack
+from .sched import pick
 from .sense import SenseError, gitscan, sense
 from .state import build_state
+from .todo import parse as parse_todo
 from .upkeep import reorder, tidy
 from .view import board, hubline, lanes, ui
 
 USAGE = """Usage: vipr pilot [hub|loop|init|status|tasks|state|ui|migrate|chat|hubline|board|starved] [options] [project-dir]   (dir defaults to CWD)
        vipr pilot sense <name>|reorder|tidy|gitscan [project-dir]   one-shot helpers (print what the loop would log)
+       vipr pilot sched|stack|ci-init [--force]|deliver <id> [project-dir]   picker, stacks, CI workflow, commit packet
 
   init                  create .autopilot/ with defaults
   status                print open steps, gates, usage
@@ -394,8 +400,48 @@ def _upkeep(argv: list[str]) -> int | None:
     return 0
 
 
+def _release(argv: list[str]) -> int | None:
+    """`vipr pilot sched|stack|ci-init [--force]|deliver <id> [project-dir]`; None = not one of these."""
+    if not argv or argv[0] not in ("sched", "stack", "ci-init", "deliver"):
+        return None
+    cmd, rest = argv[0], argv[1:]
+    force = cmd == "ci-init" and "--force" in rest
+    rest = [x for x in rest if x != "--force"]
+    sid = ""
+    if cmd == "deliver":
+        if not rest:
+            print("usage: vipr pilot deliver <id> [project-dir]", file=sys.stderr)
+            return 2
+        sid, rest = rest[0], rest[1:]
+    root = Path(rest[0] if rest else ".")
+    if cmd == "stack":
+        print("\n".join(stack(root)))
+    elif cmd == "ci-init":
+        rc, msg = ci_init(root, force)
+        if msg:
+            print(msg, file=sys.stderr)
+        return rc
+    elif cmd == "deliver":
+        rc, msg = deliver(root, sid, SKILL_DIR, attr=os.environ.get("DELIVER_ATTR", ""))
+        print(msg, file=sys.stderr if rc == 2 else sys.stdout)
+        return rc
+    else:
+        raw = ""
+        with contextlib.suppress(OSError, ValueError):  # shortcut: a closed or tty stdin means "no state piped"
+            if stat.S_IFMT(os.fstat(sys.stdin.fileno()).st_mode) in (stat.S_IFIFO, stat.S_IFREG):
+                raw = sys.stdin.read()
+        state = json.loads(raw) if raw.strip() else build_state(root, _today(), int(time.time()))
+        tl = root / "todo.md"
+        steps = {s.id: s for it in parse_todo(tl.read_text() if tl.is_file() else "", _today(), root=root) for s in it.steps}
+        for sid in pick(state, steps, root):
+            print(sid)
+    return 0
+
+
 def main(argv: list[str], *, harness: Harness | None = None, sleep: Callable[[float], None] = time.sleep, **kw) -> int:
     if (rc := _upkeep(argv)) is not None:
+        return rc
+    if (rc := _release(argv)) is not None:
         return rc
     try:
         sub, cfg, ex = parse(argv)
@@ -433,6 +479,6 @@ def main(argv: list[str], *, harness: Harness | None = None, sleep: Callable[[fl
     if sub in ("init", "status"):
         os.chdir(cfg.root)
         tools = ClaudeHarness(cfg.model, cfg.root).tools()
-        os.execvp("claude", ["claude", "-p", f"/autopilot {sub}", "--model", cfg.model, "--permission-mode", "acceptEdits", "--allowedTools", tools])
+        os.execvp("claude", ["claude", "-p", f"/pilot {sub}", "--model", cfg.model, "--permission-mode", "acceptEdits", "--allowedTools", tools])
     return run(cfg, h, EventsLog(cfg.root, enabled=cfg.hub), sleep=sleep, idle_set=ex["idle_set"], **kw)
 

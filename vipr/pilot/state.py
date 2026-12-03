@@ -1,4 +1,4 @@
-"""Pipeline state as one dict (port of state.sh; same JSON shape, no LLM)."""
+"""Pipeline state as one dict (port of the former bash state; same JSON shape, no LLM)."""
 
 from __future__ import annotations
 

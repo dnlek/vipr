@@ -1,5 +1,5 @@
 # ruff: noqa: E501
-"""One pass of the autopilot loop (port of one iteration of `loop()`, autopilot.sh:172-265)."""
+"""One pass of the autopilot loop (port of one iteration of `loop()`, the former bash driver)."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ PW = [_PW + n for n in (
     "navigate", "snapshot", "click", "evaluate", "emulate_media", "wait_for", "hover",
     "resize", "take_screenshot", "console_messages", "network_requests",
 )]  # fmt: skip
-SKILL_DIR = Path(__file__).resolve().parents[2] / "claude-workflow" / "skills" / "autopilot"
+SKILL_DIR = Path(__file__).resolve().parents[2] / "claude-workflow" / "skills" / "pilot"
 
 
 _LAST_GS: dict[str, str] = {}  # lastgs per project root: gitscan line already announced
@@ -40,7 +40,7 @@ def _env(name: str, default: str) -> str:
 
 @dataclass
 class Config:
-    """Every option of autopilot.sh:4-33; defaults come from the same env vars."""
+    """Every option of the former bash driver; defaults come from the same env vars."""
 
     root: Path = field(default_factory=lambda: Path())
     branch: str = field(default_factory=lambda: _env("BRANCH", "current"))  # current | daily
@@ -289,7 +289,7 @@ def pass_once(cfg: Config, harness: Harness, sink: Sink, mem: LoopMemory | None 
         if r == "static 0":
             sink.event(f"sense: {sn} clean")
         elif r.startswith("static ") or r == "llm":
-            harness.run(f"/autopilot sense {sn}", budget=cfg.sense_budget, on_event=sink.event, extra_tools=PW)
+            harness.run(f"/pilot sense {sn}", budget=cfg.sense_budget, on_event=sink.event, extra_tools=PW)
             sink.event(f"sense: {sn} → {r.removeprefix('static ')} findings")
     for ln in permgate(root, today, now):
         sink.event(f"permission needed: {ln.split(None, 1)[-1]}")
@@ -300,7 +300,7 @@ def pass_once(cfg: Config, harness: Harness, sink: Sink, mem: LoopMemory | None 
     (a / "picked.json").write_text(
         json.dumps([{"id": q["id"], "name": q["name"], "since": now} for q in state["queue"] if q["id"] in pk], separators=(",", ":")) + "\n"
     )
-    res = harness.run(f"/autopilot picked: {','.join(pk) or 'none'}", budget=cfg.budget, on_event=sink.event)
+    res = harness.run(f"/pilot picked: {','.join(pk) or 'none'}", budget=cfg.budget, on_event=sink.event)
     (a / "FORCE").unlink(missing_ok=True)
     clear_slots(root)
     usage = _usage(a)

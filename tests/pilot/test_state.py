@@ -1,9 +1,7 @@
 # ruff: noqa: E501
-"""Parity: state.sh and build_state() on the same fixture dirs; pct() on stale/live windows."""
+"""build_state() on fixture dirs; pct() on stale/live windows."""
 
 import json
-import os
-import subprocess
 import time
 from pathlib import Path
 
@@ -14,7 +12,6 @@ from vipr.pilot.limits import pct, reset_in
 from vipr.pilot.state import build_state
 
 REPO = Path(__file__).resolve().parents[2]
-SH = REPO / "claude-workflow/skills/autopilot/state.sh"
 
 MAIN = """# todo
 ## Plan
@@ -79,12 +76,6 @@ def fixture(d: Path, todo: str | None, full: bool = False) -> Path:
     return d
 
 
-def bash(d: Path, today: str, env: dict | None = None) -> dict:
-    e = {**os.environ, "STATE_TODAY": today, **(env or {})}
-    r = subprocess.run(["bash", str(SH)], cwd=d, env=e, capture_output=True, text=True, check=True)
-    return json.loads(r.stdout)
-
-
 def norm(s: dict) -> dict:
     s = dict(s)
     s["tick"] = None
@@ -100,11 +91,9 @@ def norm(s: dict) -> dict:
         (None, False, "2026-12-01"),
     ],
 )
-def test_parity(tmp_path, todo, full, today):
+def test_shape(tmp_path, todo, full, today):
     fixture(tmp_path, todo, full)
-    want = bash(tmp_path, today)
     got = build_state(tmp_path, today, int(time.time()))
-    assert norm(got) == norm(want)
     assert set(got) >= {
         "slots",
         "running",
@@ -147,11 +136,10 @@ def test_picked_with_live_tick(tmp_path, monkeypatch):
     stub.mkdir()
     (stub / "pgrep").write_text("#!/bin/sh\necho 123\n")
     (stub / "pgrep").chmod(0o755)
-    want = bash(tmp_path, "2026-12-01", {"PATH": f"{stub}:{os.environ['PATH']}"})
     monkeypatch.setattr(state, "_tick_pid", lambda: 123)
     got = build_state(tmp_path, "2026-12-01", int(time.time()))
-    assert got["picked"] == want["picked"] != []
-    assert got["queue"] == want["queue"] == []
+    assert got["picked"] == [{"id": "#1 a", "name": "Runnable", "since": 5}]
+    assert got["queue"] == []
     assert got["tick"]["pid"] == 123
 
 

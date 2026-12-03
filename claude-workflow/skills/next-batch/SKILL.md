@@ -7,7 +7,7 @@ description: Run several independent open todo.md steps at once with parallel co
 
 Same rules as `/next` (read `~/.claude/skills/next/SKILL.md` steps 2–4 for routing, brief and verify), with these changes:
 
-1. **Pick**: if the prompt gives `picked: <ids>` (autopilot tick), run exactly those; else run `bash ~/.claude/skills/autopilot/sched.sh` (one id per line; honors free slots, usage cap, Files clashes) and use its output. If neither is available, pick up to N steps (argument; default 3, max 4) from `## Plan`, or all open steps of `#<id>`. A step qualifies only if:
+1. **Pick**: if the prompt gives `picked: <ids>` (autopilot tick), run exactly those; else run `vipr pilot sched` (one id per line; honors free slots, usage cap, Files clashes) and use its output. If neither is available, pick up to N steps (argument; default 3, max 4) from `## Plan`, or all open steps of `#<id>`. A step qualifies only if:
    - its needs are all `[x]`, and it doesn't need another picked step;
    - its `Files:` share no file with another picked step (same package is fine; same file is not);
    - it isn't `inline`, DB migration, or `[AUDIT]`; those run alone via `/next`.

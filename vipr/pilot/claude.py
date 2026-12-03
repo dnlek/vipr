@@ -1,4 +1,4 @@
-"""ClaudeHarness: port of the `claude -p ... | tee` chain in autopilot.sh (tick, ~:232-250)."""
+"""ClaudeHarness: port of the `claude -p ... | tee` chain of the former bash driver (tick)."""
 
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ from pathlib import Path
 
 from .ports import TickResult
 
-# allow.base lives next to autopilot.sh (bash: dirname "$0")
-SKILL_DIR = Path(__file__).resolve().parents[2] / "claude-workflow" / "skills" / "autopilot"
+# allow.base lives in the skill dir
+SKILL_DIR = Path(__file__).resolve().parents[2] / "claude-workflow" / "skills" / "pilot"
 
 
 def _jc(v: object) -> str:
@@ -39,7 +39,7 @@ def _blocks(e: dict, kind: str, name: str | None = None) -> list[dict]:
 
 
 class _Tracker:
-    """slots.jq + agents.jq in one pass: (slots line | None, agent event lines)."""
+    """former slots and agents jq filters in one pass: (slots line | None, agent event lines)."""
 
     def __init__(self) -> None:
         self.s: list[dict] = []
@@ -60,7 +60,7 @@ class _Tracker:
                 if any(x["id"] == i for x in self.s):
                     self.s = [x for x in self.s if x["id"] != i]
                     emit = True
-                if i in self.m:  # agents.jq tracks its own map; same keys here
+                if i in self.m:  # the former agents filter tracked its own map; same keys here
                     out.append(("✗ " if r.get("is_error") else "✓ ") + self.m.pop(i))
         return (_jc(self.s) if emit else None), out
 
@@ -93,7 +93,7 @@ class ClaudeHarness:
         ]  # fmt: skip
 
     def _pct(self, key: str) -> float:
-        """autopilot.sh pct(): utilization % of a usage window, 0 once its resetsAt has passed."""
+        """former bash pct(): utilization % of a usage window, 0 once its resetsAt has passed."""
         try:
             w = (json.loads((self._ap / "usage.json").read_text()) or {}).get(key) or {}
             if (w.get("resetsAt") or 0) > time.time():

@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: Read-only independent review of one finished todo step's diff for /autopilot. Returns a score and issues as JSON.
+description: Read-only independent review of one finished todo step's diff for /pilot. Returns a score and issues as JSON.
 model: haiku
 tools: Read, Grep, Glob, Bash
 ---

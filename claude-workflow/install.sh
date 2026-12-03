@@ -9,7 +9,7 @@ link() { # src dst
 }
 for s in "$here"/skills/*/; do link "${s%/}" "$dest/skills/$(basename "$s")"; done
 for a in "$here"/agents/*.md; do link "$a" "$dest/agents/$(basename "$a")"; done
-# `autopilot` = `vipr pilot` (the bash autopilot.sh is gone); replace an old symlink with a wrapper
+# `autopilot` = `vipr pilot` (the old bash driver is gone); replace an old symlink with a wrapper
 rm -f "$HOME/.local/bin/autopilot"
 printf '#!/usr/bin/env bash\nexec vipr pilot "$@"\n' > "$HOME/.local/bin/autopilot"
 chmod +x "$HOME/.local/bin/autopilot"; echo "  $HOME/.local/bin/autopilot -> vipr pilot"

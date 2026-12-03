@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # Static code sensor: tests + lint per detected stack. stdout = scout JSON array only ([] = clean). Run in repo root.
-stk=$(dirname "$(readlink -f "$0")")/../stack.sh
 out=$(mktemp); trap 'rm -f "$out"' EXIT
 : > "$out"
 
@@ -18,7 +17,7 @@ run() {
     '{fp:$fp,title:$t,kind:"bug",tag:"safe",impact:4,effort:2,confidence:0.9,where:$w,evidence:$e,fix:("Run `"+$c+"`, fix the first error, rerun until green.")}' >> "$out"
 }
 
-for s in $(bash "$stk"); do
+for s in $(vipr pilot stack); do
   case $s in
     node)
       run npm test --if-present

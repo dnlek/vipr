@@ -1,5 +1,5 @@
 # ruff: noqa: E501
-"""Picker: queued step ids to launch now (port of claude-workflow/skills/autopilot/sched.sh, no LLM).
+"""Picker: queued step ids to launch now (port of the former bash sched, no LLM).
 
 Rules: <= slots-running; none if five/week pct >= cap; skip Files overlapping a
 running/already-picked step; a step with no Files runs only when nothing runs/picked.

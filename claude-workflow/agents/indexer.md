@@ -1,6 +1,6 @@
 ---
 name: indexer
-description: Builds/refreshes a compact project map for /autopilot (.autopilot/index.md + symbols.txt). Writes only under .autopilot/.
+description: Builds/refreshes a compact project map for /pilot (.autopilot/index.md + symbols.txt). Writes only under .autopilot/.
 model: haiku
 tools: Read, Grep, Glob, Bash, Write, Edit
 ---

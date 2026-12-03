@@ -1,5 +1,5 @@
 # ruff: noqa: E501
-"""Gate helpers: port of perms.sh, permgate.sh, ready.sh, the starved detector, due.sh (claude-workflow/skills/autopilot).
+"""Gate helpers: port of perms.sh, permgate.sh, ready.sh, the starved detector, due.sh (claude-workflow/skills/pilot).
 
 Same files under .autopilot/, same output lines, same edge cases. Each helper takes the project root; none reads the process cwd.
 """
@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import urllib.request
 from pathlib import Path
 
@@ -20,7 +21,7 @@ from .sched import pick
 from .state import build_state
 from .todo import _ITEM_HDR, _ITEM_NUM, _STEP_A, _STEP_B, parse
 
-ALLOW_BASE = Path(__file__).resolve().parents[2] / "claude-workflow" / "skills" / "autopilot" / "allow.base"
+ALLOW_BASE = Path(__file__).resolve().parents[2] / "claude-workflow" / "skills" / "pilot" / "allow.base"
 _RUNNERS = {"node", "python3", "uv", "npx", "bash", "tsx"}
 # shortcut: shell builtins/keywords bash's `command -v` accepts, hardcoded subset; extend when a builtin-led token is missed.
 _BUILTINS = {"cd", "echo", "export", "source", "eval", "exec", "set", "unset", "test", "type", "alias", "if", "for", "while", "case", "read", "trap", "wait"}
@@ -154,7 +155,7 @@ def _allow_patterns(root: Path, base: bool) -> list[str]:
 
 def allowed(root: Path, c: str, base: bool = False) -> bool:
     """True when an allowlist (allow.base if `base`, .autopilot/allow.txt, .claude/settings{,.local}.json) covers `Bash(c *)`.
-    shortcut: why_idle's advice text (loop.py) passes base=False as autopilot.sh did: allow.base covers pytest/grep, the text still names them."""
+    shortcut: why_idle's advice text (loop.py) passes base=False as the bash driver did: allow.base covers pytest/grep, the text still names them."""
     for p in _allow_patterns(root, base):
         if not (p.startswith("Bash(") and p.endswith(")")):
             continue
@@ -225,7 +226,7 @@ def permgate(root: Path, today: str, now: int) -> list[str]:
 # -- ready -------------------------------------------------------------------------------------
 
 def _items(root: Path) -> list[tuple[str, bool, str, str, list[str]]]:
-    """Per top-level item: (N, done, title, tests joined, step letters); the todo.awk program of ready.sh."""
+    """Per top-level item: (N, done, title, tests joined, step letters); the former awk program of ready."""
     tl = root / "todo.md"
     if not tl.is_file():
         return []
@@ -330,9 +331,11 @@ def ready(root: Path) -> list[str]:
         out.append(f"ready to ship {sid} {title}: ask commit / push / merge / deploy preview")
     return out
 
+DELIVER_CMD = [sys.executable, "-c", "import sys; from vipr.pilot.cli import main; sys.exit(main(sys.argv[1:]))", "deliver"]
+
 
 def drain(root: Path, skill_dir: Path) -> list[subprocess.Popen]:
-    """`ready.sh drain`: run deliver.sh once per queued id in the background; ids move to deliver.done."""
+    """`drain`: run `vipr pilot deliver` once per queued id in the background; ids move to deliver.done."""
     a = root / ".autopilot"
     a.mkdir(exist_ok=True)
     q, dn = a / "deliver.queue", a / "deliver.done"
@@ -345,7 +348,7 @@ def drain(root: Path, skill_dir: Path) -> list[subprocess.Popen]:
                 f.write(sid + "\n")
             with contextlib.suppress(OSError):
                 procs.append(subprocess.Popen(
-                    ["bash", str(skill_dir / "deliver.sh"), sid], cwd=root,
+                    [*DELIVER_CMD, sid], cwd=root,
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 ))
     q.write_text("")

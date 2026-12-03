@@ -1,5 +1,5 @@
-"""todo.md parser: port of claude-workflow/skills/autopilot/todo.awk plus the Files:
-inference in sched.sh."""
+"""todo.md parser: port of the former awk parser plus the Files:
+inference of the bash picker."""
 
 import re
 from dataclasses import dataclass, field

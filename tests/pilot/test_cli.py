@@ -1,5 +1,5 @@
 # ruff: noqa: E501
-"""vipr pilot: parser, state parity with state.sh, run loop post-pass behaviour (sleeps injected)."""
+"""vipr pilot: parser, state output, run loop post-pass behaviour (sleeps injected)."""
 
 import json
 import os
@@ -15,7 +15,6 @@ from vipr.pilot.cli import main, parse, run
 from vipr.pilot.loop import Config
 
 REPO = Path(__file__).resolve().parents[2]
-SH = REPO / "claude-workflow/skills/autopilot/state.sh"
 
 
 @pytest.fixture
@@ -52,13 +51,11 @@ def test_main_errors(capsys):
     assert main(["loop", "/nonexistent-dir-xyz"]) == 1
 
 
-def test_state_matches_state_sh(repo, capsys, monkeypatch):
+def test_state_prints_pipeline_json(repo, capsys, monkeypatch):
     monkeypatch.setenv("STATE_TODAY", "2026-12-01")
     assert main(["state", str(repo)]) == 0
     got = json.loads(capsys.readouterr().out)
-    want = json.loads(subprocess.run(["bash", str(SH)], cwd=repo, env={**os.environ, "STATE_TODAY": "2026-12-01"}, capture_output=True, text=True, check=True).stdout)
-    got["tick"] = want["tick"] = None
-    assert got == want
+    assert {"slots", "running", "queue", "blocked", "usage", "log"} <= set(got)
 
 
 def test_loop_once_with_fake_claude(repo, tmp_path, monkeypatch):

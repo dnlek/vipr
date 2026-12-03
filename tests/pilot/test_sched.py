@@ -1,17 +1,11 @@
 # ruff: noqa: E501
-"""Parity: sched.sh and pick() on the cases of test/sched.test.sh."""
+"""pick() on the cases of the former bash sched test."""
 
-import json
-import subprocess
-from pathlib import Path
 
 import pytest
 
 from vipr.pilot.sched import pick
 from vipr.pilot.todo import parse
-
-REPO = Path(__file__).resolve().parents[2]
-SH = REPO / "claude-workflow/skills/autopilot/sched.sh"
 
 MAIN = """# todo
 ## Plan
@@ -68,9 +62,30 @@ CASES = [
     ("unmatched running", MAIN, ["#1 a"], [{"id": "t1", "desc": "x"}], 10, 10, None),
 ]
 
+EXPECT = {
+    "disjoint": ["#1 a", "#1 b"],
+    "overlap": ["#1 a", "#1 b"],
+    "no Files alone": ["#1 d"],
+    "no Files after picked": ["#1 a"],
+    "five cap": [],
+    "week cap": [],
+    "4 running": [],
+    "slots-running": ["#1 b"],
+    "overlap running": ["#1 e"],
+    "no Files vs running": ["#1 e"],
+    "gate": ["#1 a"],
+    "no gate": ["#11 j", "#1 a"],
+    "form B": ["#5 a", "#5 b5"],
+    "form B running": ["#5 a"],
+    "inferred together": ["#7 a", "#7 b"],
+    "inferred alone": ["#7 c"],
+    "inferred clash": ["#7 a"],
+    "unmatched running": ["#1 a"],
+}  # picks the bash picker gave on the same cases
+
 
 @pytest.mark.parametrize("name,todo,queue,running,p5,p7,gate", CASES, ids=[c[0] for c in CASES])
-def test_parity(tmp_path, name, todo, queue, running, p5, p7, gate):
+def test_pick(tmp_path, name, todo, queue, running, p5, p7, gate):
     (tmp_path / "todo.md").write_text(todo)
     (tmp_path / "src").mkdir()
     for f in ("a.ts", "b.ts"):
@@ -84,7 +99,5 @@ def test_parity(tmp_path, name, todo, queue, running, p5, p7, gate):
         "queue": [{"id": q, "name": "n", "meta": "S"} for q in queue],
         "usage": {"five": {"pct": p5, "cap": 80}, "week": {"pct": p7, "cap": 85}},
     }
-    r = subprocess.run(["bash", str(SH)], input=json.dumps(state), capture_output=True, text=True, cwd=tmp_path)
-    want = r.stdout.splitlines()
     steps = {s.id: s for it in parse(todo, "2026-12-01", root=tmp_path) for s in it.steps}
-    assert pick(state, steps, tmp_path) == want
+    assert pick(state, steps, tmp_path) == EXPECT[name]

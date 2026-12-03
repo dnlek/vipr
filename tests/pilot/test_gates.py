@@ -192,9 +192,10 @@ def test_ready_form_b(rrepo):
     assert ready(rrepo) == []
 
 
-def test_ready_queues_once_and_drain_runs_deliver_once(rrepo, tmp_path_factory):
+def test_ready_queues_once_and_drain_runs_deliver_once(rrepo, tmp_path_factory, monkeypatch):
     skill = tmp_path_factory.mktemp("skill")
     (skill / "deliver.sh").write_text('#!/usr/bin/env bash\necho "$@" >> "$PWD/argv.log"\n')
+    monkeypatch.setattr("vipr.pilot.gates.DELIVER_CMD", ["bash", str(skill / "deliver.sh")])
     q = rrepo / ".autopilot" / "deliver.queue"
     ready(rrepo)
     ready(rrepo)

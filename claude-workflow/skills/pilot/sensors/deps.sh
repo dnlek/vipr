@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # Static deps sensor: audit + outdated per detected stack. stdout = scout JSON array only ([] = clean). Run in repo root.
-stk=$(dirname "$(readlink -f "$0")")/../stack.sh
 out=$(mktemp); trap 'rm -f "$out"' EXIT
 : > "$out"
 
@@ -21,7 +20,7 @@ outdated() {
      fix:(if $maj then "Major bump: review the changelog and migrate by hand." else "Bump "+.name+" to "+.latest+", run tests." end)}' <<<"$1" >> "$out" 2>/dev/null
 }
 
-for s in $(bash "$stk"); do
+for s in $(vipr pilot stack); do
   case $s in
     node)
       j=$(npm audit --omit=dev --json 2>/dev/null </dev/null)

@@ -16,6 +16,6 @@ if command -v gh >/dev/null 2>&1; then
 fi
 
 if ! grep -lE 'npm test|pytest|test\.sh' .github/workflows/* >/dev/null 2>&1; then
-  jq -nc '{fp:"ci-no-test-workflow",title:"No CI workflow runs tests",kind:"bug",tag:"safe",impact:4,effort:2,confidence:0.9,where:".github/workflows",evidence:"no workflow matches npm test|pytest|test.sh",fix:"run `bash ~/.claude/skills/autopilot/ci-init.sh`"}' >> "$out"
+  jq -nc '{fp:"ci-no-test-workflow",title:"No CI workflow runs tests",kind:"bug",tag:"safe",impact:4,effort:2,confidence:0.9,where:".github/workflows",evidence:"no workflow matches npm test|pytest|test.sh",fix:"run `vipr pilot ci-init`"}' >> "$out"
 fi
 jq -sc 'unique_by(.fp)' "$out"

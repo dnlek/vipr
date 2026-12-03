@@ -1,5 +1,5 @@
 # ruff: noqa: E501
-"""Todo upkeep: port of the bash tidy and reorder scripts (claude-workflow/skills/autopilot).
+"""Todo upkeep: port of the bash tidy and reorder scripts (claude-workflow/skills/pilot).
 
 Same files under .autopilot/, same output lines, same edge cases. Each helper takes the project root; none reads the process cwd.
 

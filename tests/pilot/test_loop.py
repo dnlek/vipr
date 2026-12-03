@@ -68,7 +68,7 @@ def test_over_cap_pauses(repo):
 def test_runnable_step_ticks_and_clears_slots(repo):
     h = Fake(repo)
     assert pass_once(Config(root=repo), h, Events()) == "WORKED"
-    assert h.prompts == ["/autopilot picked: #1 a"]
+    assert h.prompts == ["/pilot picked: #1 a"]
     assert json.loads((repo / ".autopilot" / "slots.json").read_text()) == []
     assert not (repo / ".autopilot" / "picked.json").exists()
     assert (repo / ".autopilot" / "branch").read_text().strip() == "main"
@@ -118,7 +118,7 @@ def test_sense_lane_passes_playwright_tools(repo, tmp_path, monkeypatch):
     (repo / ".autopilot" / "config.json").write_text('{"sensors":{"s1":"daily"}}')
     h = Fake(repo)
     pass_once(Config(root=repo), h, Events())
-    assert h.prompts[0] == "/autopilot sense s1" and h.extra[0] == loop.PW
+    assert h.prompts[0] == "/pilot sense s1" and h.extra[0] == loop.PW
     assert h.extra[1] == []
 
 
@@ -137,7 +137,7 @@ def test_queued_merge_runs_before_tick(repo, tmp_path, monkeypatch):
     q.write_text("")
     h, ev = Fake(repo), Events()
     pass_once(Config(root=repo), h, ev)
-    assert h.prompts == ["/merge exec", "/autopilot picked: #1 a"]
+    assert h.prompts == ["/merge exec", "/pilot picked: #1 a"]
     assert h.extra[0] == ["Bash(gh *)"] and not q.exists()
     assert "release: merge finished (see log.md)" in ev.lines
 
@@ -175,4 +175,4 @@ def test_broken_sensor_does_not_stop_tick(repo, tmp_path, monkeypatch):
     (repo / ".autopilot" / "config.json").write_text('{"sensors":{"s1":"daily"}}')
     h = Fake(repo)
     assert pass_once(Config(root=repo), h, Events()) == "WORKED"
-    assert h.prompts == ["/autopilot picked: #1 a"]
+    assert h.prompts == ["/pilot picked: #1 a"]

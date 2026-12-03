@@ -70,17 +70,16 @@ def jq(args, inp):
 def test_tick(env):
     tmp, root = env
     got = []
-    res = ClaudeHarness("haiku", root).run("/autopilot picked: 1", budget=1.5, on_event=got.append)
+    res = ClaudeHarness("haiku", root).run("/pilot picked: 1", budget=1.5, on_event=got.append)
 
     base = (SKILL_DIR / "allow.base").read_text().split("\n")
     tools = " ".join([x for x in base if x] + ["Bash(make *)", "Bash(just *)"])
     assert (tmp / "argv").read_text().splitlines() == [
-        "-p", "/autopilot picked: 1", "--model", "haiku", "--max-budget-usd", "1.5",
+        "-p", "/pilot picked: 1", "--model", "haiku", "--max-budget-usd", "1.5",
         "--permission-mode", "acceptEdits", "--allowedTools", tools,
         "--output-format", "stream-json", "--verbose",
     ]  # fmt: skip
 
-    assert got == jq(["-nrR", "-f", str(SKILL_DIR / "agents.jq")], STREAM).splitlines()
     assert got == [
         "▶ coder: add a",
         "▶ reviewer: check b",
@@ -88,10 +87,9 @@ def test_tick(env):
         "✗ reviewer: check b",
     ]
 
-    want = json.loads(jq(["-nR", "-r", "-f", str(SKILL_DIR / "slots.jq")], STREAM).splitlines()[-1])
     have = json.loads((root / ".autopilot/slots.json").read_text())
     assert [x["id"] for x in have] == ["t1", "t3"]
-    assert [{**x, "since": 0} for x in have] == [{**x, "since": 0} for x in want]
+    assert [x["desc"] for x in have] == ["coder: add a", "coder: " + "x" * 80]
     assert abs(have[0]["since"] - time.time()) < 60
 
     usage = jq(

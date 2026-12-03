@@ -1,6 +1,6 @@
 ---
 name: learner
-description: Weekly self-learning for /autopilot. Reads outcomes and rejections, writes durable rules to .autopilot/learned.md and proposals to ## Questions text. Writes only under .autopilot/.
+description: Weekly self-learning for /pilot. Reads outcomes and rejections, writes durable rules to .autopilot/learned.md and proposals to ## Questions text. Writes only under .autopilot/.
 model: sonnet
 tools: Read, Grep, Glob, Bash, Write, Edit
 ---

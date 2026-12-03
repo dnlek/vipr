@@ -14,7 +14,7 @@ from vipr.pilot.sense import SenseError, gitscan, sense
 from vipr.pilot.upkeep import reorder, tidy
 
 GOLDEN = Path(__file__).parent / "golden"
-SKILL = Path(__file__).resolve().parents[2] / "claude-workflow" / "skills" / "autopilot"
+SKILL = Path(__file__).resolve().parents[2] / "claude-workflow" / "skills" / "pilot"
 
 
 def git(root, *a):

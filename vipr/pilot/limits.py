@@ -1,4 +1,4 @@
-"""Usage windows from .autopilot/usage.json (ports of pct()/reset_in() in autopilot.sh)."""
+"""Usage windows from .autopilot/usage.json (ports of the former bash pct()/reset_in())."""
 
 from __future__ import annotations
 

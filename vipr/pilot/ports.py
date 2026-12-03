@@ -12,7 +12,7 @@ from typing import Protocol
 
 @dataclass
 class TickResult:
-    out: str  # joined `result` text of the stream (autopilot.sh `out`)
+    out: str  # joined `result` text of the stream (the former bash `out`)
     rc: int  # exit code of the harness process
     cost: float | None  # total_cost_usd from the result event, if any
     raw: Path  # the raw stream (.autopilot/last-tick.jsonl)
@@ -56,7 +56,7 @@ class ClaudeHubFrontend:
 
 
 class EventsLog:
-    """Port of `ev()` (autopilot.sh:71): `HH:MM <line>` appended to .autopilot/events.log."""
+    """Port of `ev()` (former bash driver): `HH:MM <line>` appended to .autopilot/events.log."""
 
     def __init__(self, root: Path | str = ".", enabled: bool = True) -> None:
         # enabled mirrors bash `[ -n "${HUB:-}" ]`: ev() is a no-op without a hub
