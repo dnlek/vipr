@@ -92,3 +92,36 @@ def test_hub_rules_write_permission_packet_and_never_ask_to_run_command():
     assert "kind: permission" in r and "Bash(<cmd> *)" in r and "retry: yes" in r and "approve-token" in r
     assert "never reply with text that asks the user to run a command" in r
     assert "still ask with AskUserQuestion" in r
+
+
+def _hub_with_dead_loop(repo, tmp_path, monkeypatch, stop):  # noqa: F811
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake = bindir / "claude"
+    fake.write_text(f"#!{os.sys.executable}\nimport time\ntime.sleep(0.6)\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
+    monkeypatch.setattr(hubmod, "LOOP_POLL", 0.05)
+
+    def popen(cmd, **k):
+        if "loop" in cmd:  # loop child exits at once; STOP is written after hub() clears it
+            if stop:
+                (repo / ".autopilot/STOP").write_text("")
+            return subprocess.Popen([os.sys.executable, "-c", "pass"])
+        return subprocess.Popen(cmd, **k)
+
+    cfg = __import__("vipr.pilot.loop", fromlist=["Config"]).Config(root=repo)
+    assert hubmod.hub(cfg, [str(repo)], popen=popen, wait_url=1) == 0
+    return (repo / ".autopilot/events.log").read_text()
+
+
+def test_hub_reports_loop_that_exited(repo, tmp_path, monkeypatch):  # noqa: F811
+    assert "loop dead: pid" in _hub_with_dead_loop(repo, tmp_path, monkeypatch, stop=False)
+
+
+def test_hub_silent_on_loop_exit_when_stopped(repo, tmp_path, monkeypatch):  # noqa: F811
+    assert "loop dead:" not in _hub_with_dead_loop(repo, tmp_path, monkeypatch, stop=True)
+
+
+def test_hub_rules_report_dead_loop_without_restarting():
+    assert "loop dead:" in hubmod.HUB_RULES and "not restart" in hubmod.HUB_RULES
