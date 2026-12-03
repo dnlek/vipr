@@ -1,15 +1,3 @@
-#!/usr/bin/env bash
-# render.sh: state.sh JSON -> .autopilot/board.html (self-contained Artifact board). Run from project root.
-# Edits go to the artifact's shared db collection `edits`, not POST. Prints the output path.
-# shortcut: db API (`db.edits.insert`) is UNVERIFIED (artifact-capabilities skill was unavailable); fix dbAdd() only, when the skill is available.
-set -eu
-HERE="$(cd "$(dirname "$0")" && pwd)"
-A=.autopilot; mkdir -p $A
-st=$(bash -c "${STATE_CMD:-bash '$HERE/state.sh'}")
-ed='[]'; [ -s $A/commands/edits-result.jsonl ] && ed=$(tail -5 $A/commands/edits-result.jsonl | jq -cs .)
-data=$(printf '%s' "$st" | jq -c --argjson ed "$ed" '. + {edits:$ed}' | sed 's#</#<\\/#g')
-{
-cat <<'HEAD'
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -39,9 +27,7 @@ h2{font-size:12px;text-transform:uppercase;color:var(--mut);margin:14px 0 4px}
 </div>
 <div id="app"></div>
 <script type="application/json" id="state">
-HEAD
-printf '%s\n' "$data"
-cat <<'TAIL'
+@@STATE@@
 </script>
 <script>
 const S=JSON.parse(document.getElementById("state").textContent);let drag=null;
@@ -89,6 +75,3 @@ const ed=s.edits||[];
 if(ed.length)h+="<h2>Edits</h2>"+ed.map(x=>`<div class="mut">${esc([x.op,x.id,x.result||x.status,x.msg||x.reason].filter(v=>v!=null&&v!=="").join(" "))}</div>`).join("");
 document.getElementById("app").innerHTML=h;
 </script></body></html>
-TAIL
-} > $A/board.html
-echo $A/board.html

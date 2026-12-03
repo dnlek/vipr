@@ -17,6 +17,9 @@ addopts = "-v"
 [tool.setuptools.packages.find]
 include = ["orchestrator*", "vipr*"]
 
+[tool.setuptools.package-data]
+"vipr.pilot" = ["*.html"]
+
 [dependency-groups]
 dev = [
     "pytest>=8.0",

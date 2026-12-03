@@ -45,7 +45,7 @@ def test_hub_passes_rules_settings_and_resets_events(repo, tmp_path, monkeypatch
     assert got["argv"][:3] == ["--remote-control", f"autopilot-{repo.name}", "--continue"]
     assert got["argv"][3:5] == ["--model", "sonnet"]
     assert got["argv"][5] == "--settings"
-    assert json.loads(got["argv"][6]) == {"statusLine": {"type": "command", "command": f"bash {SKILL_DIR}/hubline.sh", "refreshInterval": 2}}
+    assert json.loads(got["argv"][6]) == {"statusLine": {"type": "command", "command": "vipr pilot hubline", "refreshInterval": 2}}
     assert got["argv"][7:9] == ["--append-system-prompt", hubmod.HUB_RULES]
     assert got["argv"][9].startswith("Load the Monitor tool") and got["argv"][9].endswith("todo.md).")
     assert got["compact"] == "30"
@@ -94,7 +94,7 @@ def test_hub_rules_write_permission_packet_and_never_ask_to_run_command():
     assert "still ask with AskUserQuestion" in r
 
 
-def _hub_with_dead_loop(repo, tmp_path, monkeypatch, stop):  # noqa: F811
+def _hub_with_dead_loop(repo, tmp_path, monkeypatch, stop, argv=None, code=0):  # noqa: F811
     bindir = tmp_path / "bin"
     bindir.mkdir()
     fake = bindir / "claude"
@@ -107,16 +107,24 @@ def _hub_with_dead_loop(repo, tmp_path, monkeypatch, stop):  # noqa: F811
         if "loop" in cmd:  # loop child exits at once; STOP is written after hub() clears it
             if stop:
                 (repo / ".autopilot/STOP").write_text("")
-            return subprocess.Popen([os.sys.executable, "-c", "pass"])
+            return subprocess.Popen([os.sys.executable, "-c", f"raise SystemExit({code})"])
         return subprocess.Popen(cmd, **k)
 
     cfg = __import__("vipr.pilot.loop", fromlist=["Config"]).Config(root=repo)
-    assert hubmod.hub(cfg, [str(repo)], popen=popen, wait_url=1) == 0
+    assert hubmod.hub(cfg, argv or [str(repo)], popen=popen, wait_url=1) == 0
     return (repo / ".autopilot/events.log").read_text()
 
 
 def test_hub_reports_loop_that_exited(repo, tmp_path, monkeypatch):  # noqa: F811
     assert "loop dead: pid" in _hub_with_dead_loop(repo, tmp_path, monkeypatch, stop=False)
+
+
+def test_hub_silent_on_planned_once_exit(repo, tmp_path, monkeypatch):  # noqa: F811
+    assert "loop dead:" not in _hub_with_dead_loop(repo, tmp_path, monkeypatch, stop=False, argv=["--once", str(repo)])
+
+
+def test_hub_reports_once_loop_that_failed(repo, tmp_path, monkeypatch):  # noqa: F811
+    assert "loop dead: pid" in _hub_with_dead_loop(repo, tmp_path, monkeypatch, stop=False, argv=["--once", str(repo)], code=1)
 
 
 def test_hub_silent_on_loop_exit_when_stopped(repo, tmp_path, monkeypatch):  # noqa: F811

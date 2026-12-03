@@ -72,13 +72,4 @@ chk "inferred: none alone" "$(st '#7 c' '#7 a' | bash "$D/sched.sh" | paste -sd,
 chk "inferred: same path clashes" "$(st '#7 a' '#7 d' | bash "$D/sched.sh" | paste -sd, -)" '#7 a' )
 # bare stdin (</dev/null) -> runs state.sh
 o=$(cd fi && bash "$D/sched.sh" </dev/null); [ -n "$o" ] && ok "empty stdin runs state.sh" || bad "empty stdin runs state.sh" "no picks"
-# starved.sh: 4 slots, 1 picked, blocked = 2 gated (#1 g2 unlocks 2) + 1 failed review
-sv() { jq -nc --argjson r "${RUN:-[]}" '{slots:4,running:$r,usage:{five:{pct:1,cap:80},week:{pct:1,cap:85}},
-  queue:[{id:"#1 d",name:"n",meta:"S"}],
-  blocked:[{id:"#1 g1",name:"G1",why:"gated (needs approval)"},{id:"#1 g2",name:"G2",why:"gated (needs approval)"},
-    {id:"#1 f",name:"F",why:"failed review"},{id:"#1 x",name:"X",why:"waits on g2"},{id:"#1 y",name:"Y",why:"waits on g2"}]}' \
-  | bash "$D/starved.sh" | paste -sd, -; }
-chk "starved: 3 cands, unlocker first" "$(sv)" '#1 g2|G2|approve|unlocks 2,#1 g1|G1|approve|unlocks 0,#1 f|F|retry|unlocks 0'
-R='[{"id":"t1","desc":"x"},{"id":"t2","desc":"x"},{"id":"t3","desc":"x"},{"id":"t4","desc":"x"}]'
-chk "starved: 0 free -> empty" "$(RUN=$R sv)" ''
 exit $fail

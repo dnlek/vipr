@@ -76,6 +76,16 @@ def test_loop_once_with_fake_claude(repo, tmp_path, monkeypatch):
     assert not (repo / ".autopilot/loop.pid").exists()
 
 
+def test_once_without_subcommand_runs_loop_and_no_hub(repo, monkeypatch):
+    ticks, started = [], []
+    real = cli.pass_once
+    monkeypatch.setattr(cli, "pass_once", lambda *a, **k: ticks.append(1) or real(*a, **k))
+    monkeypatch.setattr("vipr.pilot.hub.hub", lambda *a, **k: started.append(a) or 0)
+    monkeypatch.setattr(os, "execvp", lambda *a: started.append(a) or 1 / 0)
+    assert main(["--once", str(repo)], harness=Fake(repo, "AUTOPILOT: WORKED"), sleep=lambda s: None) == 0
+    assert ticks == [1] and started == []
+
+
 def test_on_idle_quit_exits_after_one_idle_tick(repo):
     rc, h, sleeps, say = run_loop(repo, out="AUTOPILOT: IDLE", on_idle="quit")
     assert (rc, len(h.prompts), sleeps) == (0, 1, [])
@@ -151,3 +161,24 @@ def test_on_idle_ask_with_starved_step_opens_approve(repo):
     (repo / "todo.md").write_text(TODO.replace("a. [ ]", "a. [~]"))
     _, _h, _, say = run_loop(repo, out="AUTOPILOT: IDLE", on_idle="ask", once=True)
     assert "session /approve" in say and not any("nothing to do" in m for m in say)
+
+
+def test_upkeep_subcommands_print_helper_output(repo, capsys):
+    assert main(["tidy", str(repo)]) == 0 and capsys.readouterr().out == "0 changes\n"
+    assert main(["reorder", str(repo)]) == 0 and capsys.readouterr().out == "0 applied, 0 rejected\n"
+    assert main(["gitscan", str(repo)]) == 0 and capsys.readouterr().out == ""
+    assert main(["sense", "nope", str(repo)]) == 1 and "no sensor nope" in capsys.readouterr().err
+    assert main(["sense"]) == 2
+
+
+def test_main_view_subcommands(repo, capsys, monkeypatch):
+    monkeypatch.setenv("HUBLINE_NOW", "1000")
+    monkeypatch.setattr("vipr.pilot.view._pgrep", lambda: False)
+    assert parse(["hubline", str(repo)])[0] == "hubline"
+    assert main(["hubline", str(repo)]) == 0
+    assert capsys.readouterr().out == "\x1b[31m■ no loop: run autopilot\x1b[0m\n"
+    assert main(["board", str(repo)]) == 0
+    assert capsys.readouterr().out == ".autopilot/board.html\n"
+    assert "<h2>Done " in (repo / ".autopilot/board.html").read_text()
+    assert main(["starved", str(repo)]) == 0
+    capsys.readouterr()

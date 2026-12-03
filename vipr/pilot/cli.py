@@ -13,18 +13,26 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from . import gates
 from .claude import ClaudeHarness
 from .limits import pct, reset_in
 from .loop import SKILL_DIR, Config, LoopMemory, _today, _usage, clear_slots, pass_once
 from .ports import EventsLog, Harness, Sink
+from .sense import SenseError, gitscan, sense
 from .state import build_state
+from .upkeep import reorder, tidy
+from .view import board, hubline, lanes, ui
 
-USAGE = """Usage: vipr pilot [hub|loop|init|status|tasks|state|ui|migrate|chat] [options] [project-dir]   (dir defaults to CWD)
+USAGE = """Usage: vipr pilot [hub|loop|init|status|tasks|state|ui|migrate|chat|hubline|board|starved] [options] [project-dir]   (dir defaults to CWD)
+       vipr pilot sense <name>|reorder|tidy|gitscan [project-dir]   one-shot helpers (print what the loop would log)
 
   init                  create .autopilot/ with defaults
   status                print open steps, gates, usage
   tasks [--watch]       pipeline view: slots, queue, blocked, gates (no LLM, instant); --watch redraws every 2s
   state                 print raw pipeline state JSON
+  hubline               one-line hub statusline (+ lanes, hint)
+  board                 write .autopilot/board.html (Artifact board), print its path
+  starved               candidates for /approve when no step is runnable: <id>|<name>|<kind>|unlocks N
   ui [--port N]         serve the live pipeline view over http (prints URL with key; default port 8787)
   migrate [--create [--yes]|--rewrite [--apply]]  dry run: map todo.md #ids to issues
   hub (default)         always-on remote-control session + background tick loop (not ported yet, step h)
@@ -52,7 +60,7 @@ _VALUED = {
     "--week-cap": ("week_cap", float), "--idle-sleep": ("idle_sleep", int), "--limit-sleep": ("limit_sleep", int),
     "--model": ("model", str), "--budget": ("budget", float),
 }  # fmt: skip
-_SUBS = {"init", "status", "tasks", "state", "ui", "migrate", "chat", "hub"}
+_SUBS = {"init", "status", "tasks", "state", "ui", "migrate", "chat", "hub", "hubline", "board", "starved"}
 _LIMIT_RE = re.compile(r"usage limit|rate limit|limit reached|overloaded", re.I)
 
 
@@ -107,7 +115,7 @@ def parse(argv: list[str]) -> tuple[str, Config, dict]:
             d = a
         i += 1
     cfg.root = Path(d)
-    if not sub and not plain:
+    if not sub and not plain and not cfg.once:  # --once alone: one tick, no hub (its claude would hang headless)
         sub = "hub"
     return sub, cfg, ex
 
@@ -331,25 +339,22 @@ def run(
 
 
 def _starved(root: Path) -> str:
-    """starved.sh output (blocked steps, no runnable one) for state.sh; '' when none."""
-    st = subprocess.run(["bash", str(SKILL_DIR / "state.sh")], cwd=root, capture_output=True, text=True).stdout
-    return subprocess.run(["bash", str(SKILL_DIR / "starved.sh")], cwd=root, input=st, capture_output=True, text=True).stdout.strip()
+    """starved rows (blocked steps, no runnable one); '' when none."""
+    return "\n".join(gates.starved(root, build_state(root, _today(), int(time.time()))))
 
 
 def _bash_view(cfg: Config, sub: str, ex: dict) -> int:
-    # shortcut: shells out to the bash/py view helpers, port in #33 l (tasks/ui/migrate views)
+    # shortcut: migrate still shells out to migrate.sh; port when the issues skill moves to Python
     root = cfg.root.resolve()
     if sub == "ui":
-        port = ["--port", ex["port"]] if ex["port"] else []
-        return subprocess.run([sys.executable, str(SKILL_DIR / "ui.py"), "--dir", str(root), *port]).returncode
+        return ui(root, int(ex["port"]) if ex["port"] else 8787)
     if sub == "migrate":
         return subprocess.run(["bash", str(SKILL_DIR.parent / "issues" / "migrate.sh"), *ex["mig"]], cwd=root).returncode
 
     def board() -> str:
-        state = subprocess.run(["bash", str(SKILL_DIR / "state.sh")], cwd=root, capture_output=True, text=True)
-        lanes = subprocess.run(["bash", str(SKILL_DIR / "lanes.sh")], cwd=root, input=state.stdout,
-                               capture_output=True, text=True)
-        return lanes.stdout + lanes.stderr
+        color = sys.stdout.isatty() or bool(os.environ.get("FORCE_COLOR"))
+        st = build_state(root, _today(), int(time.time()))
+        return lanes(st, width=int(os.environ.get("COLUMNS") or 40), now=int(time.time()), color=color)
 
     if not ex["watch"]:
         print(board(), end="")
@@ -365,7 +370,33 @@ def _bash_view(cfg: Config, sub: str, ex: dict) -> int:
         print("\x1b[?25h", end="", flush=True)
 
 
+def _upkeep(argv: list[str]) -> int | None:
+    """`vipr pilot sense <name>|reorder|tidy|gitscan [project-dir]`: print what the old script printed; None = not one of these."""
+    if not argv or argv[0] not in ("sense", "reorder", "tidy", "gitscan"):
+        return None
+    cmd, rest = argv[0], argv[1:]
+    if cmd == "sense":
+        if not rest:
+            print("usage: vipr pilot sense <name> [project-dir]", file=sys.stderr)
+            return 2
+        name, rest = rest[0], rest[1:]
+    root = Path(rest[0] if rest else ".")
+    if cmd == "sense":
+        try:
+            print(sense(root, SKILL_DIR, name))
+        except (SenseError, OSError, ValueError) as e:
+            print(str(e), file=sys.stderr)
+            return 1
+        return 0
+    out = {"reorder": reorder, "tidy": tidy, "gitscan": gitscan}[cmd](root)
+    if out or cmd != "gitscan":
+        print(out)
+    return 0
+
+
 def main(argv: list[str], *, harness: Harness | None = None, sleep: Callable[[float], None] = time.sleep, **kw) -> int:
+    if (rc := _upkeep(argv)) is not None:
+        return rc
     try:
         sub, cfg, ex = parse(argv)
     except UsageError as e:
@@ -386,6 +417,15 @@ def main(argv: list[str], *, harness: Harness | None = None, sleep: Callable[[fl
         return _hub.hub(cfg, [x for x in argv if x not in _SUBS and x != "loop"], port=ex["port"])
     if sub == "state":
         print(json.dumps(build_state(cfg.root, _today(), int(time.time())), separators=(",", ":"), ensure_ascii=False))
+        return 0
+    if sub == "hubline":
+        print(hubline(cfg.root, int(os.environ.get("HUBLINE_NOW") or time.time())), end="")
+        return 0
+    if sub == "board":
+        print(board(cfg.root, build_state(cfg.root, _today(), int(time.time()))))
+        return 0
+    if sub == "starved":
+        print(_starved(cfg.root))
         return 0
     if sub in ("tasks", "ui", "migrate"):
         return _bash_view(cfg, sub, ex)
