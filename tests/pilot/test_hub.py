@@ -84,3 +84,11 @@ def test_hub_rules_ask_user_on_failed_step():
 
 def test_hub_rules_notify_before_asking():
     assert "PushNotification" in hubmod.HUB_RULES
+
+
+def test_hub_rules_write_permission_packet_and_never_ask_to_run_command():
+    r = hubmod.HUB_RULES
+    assert "idle: permission denied: <cmd>" in r and "write .autopilot/gates/<id>.md if absent" in r
+    assert "kind: permission" in r and "Bash(<cmd> *)" in r and "retry: yes" in r and "approve-token" in r
+    assert "never reply with text that asks the user to run a command" in r
+    assert "still ask with AskUserQuestion" in r
