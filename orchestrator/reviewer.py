@@ -16,11 +16,9 @@ from .llm import (
     preview_unparsed_response,
 )
 from .review_planner import _path, change_type_addenda
-from .screenshots import run_playwright_screenshots
 from .static_analysis import static_block
 from .triage import format_triage, triage_diff
 from .vipr_state import similar_findings, store_findings
-from .vision_review import vision_verdict
 
 log = logging.getLogger(__name__)
 
@@ -178,15 +176,6 @@ def run_review(
             if tr.get("stderr"):
                 cycle_tool_str += f"```stderr\n{tr['stderr']}\n```\n"
 
-    screenshot_links = run_playwright_screenshots(cfg, perspective, cycle)
-    if screenshot_links:
-        log.info("  [%s] Captured %d screenshot(s)", perspective["name"], len(screenshot_links))
-        prompt_extra = (
-            f"\n\nScreenshot context for {perspective['name']}:\n{json.dumps(screenshot_links)}"
-        )
-    else:
-        prompt_extra = ""
-
     messages = [
         {"role": "system", "content": system},
         {
@@ -203,7 +192,6 @@ def run_review(
                 f"{tool_output_str}"
                 f"{static_block(cfg, diff)}"
                 f"{precedents_block(cfg, diff)}"
-                f"{prompt_extra}"
             ),
         },
     ]
@@ -219,8 +207,6 @@ def run_review(
         ctx_parts.append(f"tools [{len(tool_results)}]")
     if cycle_tool_results:
         ctx_parts.append(f"cycle_tools [{len(cycle_tool_results)}]")
-    if screenshot_links:
-        ctx_parts.append(f"screenshots [{len(screenshot_links)}]")
     log.info("  [%s] Context: %s", perspective["name"], ", ".join(ctx_parts))
 
     if config.AGENT_TOOLS_ENABLED:
@@ -313,26 +299,12 @@ def run_review(
     if total is not None:
         result["scores_total"] = total
     result["tool_results"] = tool_results
-    result["screenshot_links"] = screenshot_links
     if _precedents_on(cfg):
         store_findings(
             config.WORK_DIR,
             perspective["name"],
             [i if isinstance(i, str) else json.dumps(i) for i in result.get("action_items") or []],
         )
-
-    if (cfg.get("review") or {}).get("vision") and screenshot_links and isinstance(result, dict):
-        # shortcut: no previous-cycle screenshots are persisted, so `before` is empty;
-        # upgrade when screenshots are kept per cycle.
-        v = vision_verdict(f"{task['title']}\n{task.get('description', '')}", [], screenshot_links)
-        result["vision_verdict"] = v
-        if v["fixed"] is False:
-            items = result.setdefault("action_items", [])
-            items.append(f"Vision review: issue not visibly fixed. {v['summary']}".strip())
-            try:
-                result["score"] = min(float(result.get("score") or 0), 5)
-            except (TypeError, ValueError):
-                result["score"] = 5
     return result
 
 

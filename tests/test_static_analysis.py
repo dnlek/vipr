@@ -34,7 +34,6 @@ def test_in_review_prompt(monkeypatch):
     monkeypatch.setattr(reviewer, "ollama_chat", lambda m, **k: seen.update(m=m) or
                         '{"score": 9, "verdict": "approve", "action_items": []}')
     monkeypatch.setattr(reviewer, "doc_retrieve", lambda q: "")
-    monkeypatch.setattr(reviewer, "run_playwright_screenshots", lambda *a: [])
     monkeypatch.setattr(reviewer.config, "AGENT_TOOLS_ENABLED", False)
     p = {"name": "a", "role": "r", "focus": "f"}
     reviewer.run_review(DIFF, {"id": "1", "title": "t"}, p, 1, CFG)

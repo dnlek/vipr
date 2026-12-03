@@ -53,7 +53,6 @@ def test_run_review_applies_focus_note_and_priority_files(monkeypatch):
 
     monkeypatch.setattr(reviewer, "ollama_chat", fake_chat)
     monkeypatch.setattr(reviewer, "doc_retrieve", lambda q: "")
-    monkeypatch.setattr(reviewer, "run_playwright_screenshots", lambda *a: [])
     monkeypatch.setattr(reviewer.config, "AGENT_TOOLS_ENABLED", False)
     plan = {"perspectives": ["a"], "priority_files": ["x.py"], "focus_notes": {"a": "WATCHFOR"}}
     reviewer.run_review("d", TASK, PERSPECTIVES[0], 1, {}, review_plan=plan)
@@ -137,7 +136,6 @@ def _review(monkeypatch, perspective, reply):
 
     monkeypatch.setattr(reviewer, "ollama_chat", fake_chat)
     monkeypatch.setattr(reviewer, "doc_retrieve", lambda q: "")
-    monkeypatch.setattr(reviewer, "run_playwright_screenshots", lambda *a: [])
     monkeypatch.setattr(reviewer.config, "AGENT_TOOLS_ENABLED", False)
     return reviewer.run_review("d", TASK, perspective, 1, {}), seen
 
@@ -151,7 +149,6 @@ def _votes(monkeypatch, replies, votes):
 
     monkeypatch.setattr(reviewer, "ollama_chat", fake_chat)
     monkeypatch.setattr(reviewer, "doc_retrieve", lambda q: "")
-    monkeypatch.setattr(reviewer, "run_playwright_screenshots", lambda *a: [])
     monkeypatch.setattr(reviewer.config, "AGENT_TOOLS_ENABLED", False)
     cfg = {"review": {"security_votes": votes}}
     sec = {"name": "security", "role": "R", "focus": "f"}
@@ -180,7 +177,6 @@ def test_security_votes_one_is_single_call(monkeypatch):
 def test_security_votes_ignored_for_other_perspectives(monkeypatch):
     calls = []
     monkeypatch.setattr(reviewer, "doc_retrieve", lambda q: "")
-    monkeypatch.setattr(reviewer, "run_playwright_screenshots", lambda *a: [])
     monkeypatch.setattr(reviewer.config, "AGENT_TOOLS_ENABLED", False)
     monkeypatch.setattr(reviewer, "ollama_chat", lambda m, **kw: calls.append(1) or _items("A"))
     reviewer.run_review("d", TASK, PERSPECTIVES[0], 1, {"review": {"security_votes": 3}})
