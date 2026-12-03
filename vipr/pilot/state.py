@@ -13,7 +13,7 @@ from pathlib import Path
 from .limits import pct
 from .todo import _needs, parse
 
-_TICK = re.compile(r"[c]laude.* -p /(autopilot|merge|deploy)")
+_TICK = re.compile(r"[c]laude.* -p /(pilot|autopilot|merge|deploy)")
 _DATE = re.compile(
     r"(on or after|not before|dated|due( on)?|after) (20[0-9][0-9]-[0-9][0-9]-[0-9][0-9])"
 )

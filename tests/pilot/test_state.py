@@ -155,3 +155,9 @@ def test_pct_stale_and_live():
     assert reset_in(u, "five_hour", 1000) == 1005
     assert reset_in(u, "missing", 1000) == 5
     assert reset_in(None, "five_hour", 1000) == 3600
+
+
+def test_tick_regex_matches_pilot_prompt():
+    assert state._TICK.search("claude -p /pilot picked: #1 a --model sonnet")
+    assert state._TICK.search("claude -p /autopilot picked: none")
+    assert not state._TICK.search("claude -p /next")

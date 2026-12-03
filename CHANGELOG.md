@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2026-12-02
+- #33 o: tick detection (`vipr/pilot/state.py` `_TICK`) matches `claude -p /pilot …` as well as `/autopilot`; the rename had left running ticks invisible to the state view.
 - #34 c: `vipr init` asks (default no; `--yes` does not imply it) to install the Claude skills/agents when `claude` is detected; `--skills` installs without asking; runs `bash claude-workflow/install.sh` (existing real files go to `*.bak`), or prints the git-install one-liner when the dir is missing (non-editable install). README Quick start: curl one-liner + `vipr init` first, clone path below, requirements updated.
 - #34 b: `vipr init [--yes] [--force]` (`vipr/init.py`): detects `claude` CLI, `~/.claude/`, API keys (names only), Ollama + embed model, `gh auth`; proposes `claude-cli`/`haiku` if claude is found, else first keyed provider, else `ollama`; embed `ollama`/`nomic-embed-text` (BM25 note when Ollama is down); writes `~/.config/vipr/config.toml` (`[llm] provider`, `[llm.roles.plan|implement|review] model`, `[llm.embed]`), never keys; keeps an existing file unless `--force` or `y`.
 - #34 a: `install.sh` at repo root (POSIX sh, for `curl -fsSL …/install.sh | sh`): needs git, installs uv if missing, clones `$VIPR_REPO` into `${VIPR_HOME:-~/.local/share/vipr}` (or `pull --ff-only`), `uv tool install --force --editable`, PATH hint, `next: vipr init`.
