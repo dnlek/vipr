@@ -21,9 +21,10 @@ PROVIDER_ALIASES: dict[str, str] = {
     "genai": "google",
     "ollama": "ollama",
     "local": "ollama",
+    "openrouter": "openrouter",
 }
 
-_CANONICAL = frozenset({"ollama", "openai", "anthropic", "google"})
+_CANONICAL = frozenset({"ollama", "openai", "anthropic", "google", "openrouter"})
 
 
 def normalize_llm_provider_id(raw: str) -> str:
@@ -62,6 +63,10 @@ def resolve_provider_module(explicit_provider: str | None = None) -> ModuleType:
         return mod
     if name == "google":
         from . import gemini as mod
+
+        return mod
+    if name == "openrouter":
+        from . import openrouter as mod
 
         return mod
     from . import ollama as mod

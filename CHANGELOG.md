@@ -1,6 +1,10 @@
 # Changelog
 
 ## 2026-12-02
+- #25 g: `HUB_RULES` (`vipr/pilot/hub.py`) `idle: permission denied: <cmd>` writes `.autopilot/gates/<id>.md` if absent (`kind: permission`, `ask`, `rules: Bash(<cmd> *)`, `retry: yes`, `approve-token`) before the approve flow; never replies asking the user to run a command (falls back to AskUserQuestion). Tests: `tests/pilot/test_hub.py` (+1).
+- #32 a: new `orchestrator/providers/openrouter.py` `chat()`/`check()`: one keep-alive `requests.Session`, `usage: {include: true}`, Bearer `OPENROUTER_API_KEY`, no identity headers; `ChatResult` gains `cost_usd` and `cached_tokens`; registered in `orchestrator/providers/__init__.py` and `llm_roles._PROVIDER_ENV_KEYS`. Tests: `tests/providers/test_openrouter.py` (2).
+- #32 f: Node runner filed as ultrafactory `#200` (`vipr-runner.ts` + step-executor wiring).
+- #28 n (partial): `tests/test_layers.py` AST layer checker (no `vipr` imports in `orchestrator/`, no `print(`/`input(` in engine modules), 8 snippet tests; real-repo check `xfail(strict)` until #33 n.
 - #25 f: `vipr/pilot/cli.py` `_starved(root)` (`state.sh | starved.sh`); `--on-idle ask` with no gates but starved steps opens `/approve` instead of `✓ idle: nothing to do`, `repl` execs `claude /approve` the same way; `HUB_RULES` pings `PushNotification` with the first question (≤80 chars) before any AskUserQuestion; approve SKILL.md step 6 takes `state.sh | starved.sh` when no event text is given. Tests: `tests/pilot/test_cli.py`, `test_hub.py` (+2).
 - #25 h: `vipr/pilot/loop.py` `why_idle` overwrites an existing `kind: permission` packet whose `ask:` lacks the new command; `_allowed(root, c)` checks `.autopilot/allow.txt` and `.claude/settings{,.local}.json` `permissions.allow` (matching as `perms.sh covered()`), and a covered denial reads `permission denied: <c> (step <id>, not covered by allow rules)`. Tests: `tests/pilot/test_idle.py` (+2).
 - #28 j: `orchestrator/__init__.py` is a docstring only (no `.__main__` import, no re-exports); dead `load_prerequisites_config`/`check_prerequisites`/`format_prerequisite_comment` and root `test_orchestrator.py` deleted.

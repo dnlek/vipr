@@ -189,6 +189,7 @@ _PROVIDER_ENV_KEYS: dict[str, tuple[str, ...]] = {
     "openai": ("OPENAI_API_KEY",),
     "anthropic": ("ANTHROPIC_API_KEY",),
     "google": ("GOOGLE_API_KEY", "GEMINI_API_KEY", "GOOGLE_AI_API_KEY"),
+    "openrouter": ("OPENROUTER_API_KEY",),
     "ollama": (),
 }
 

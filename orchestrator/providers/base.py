@@ -12,6 +12,8 @@ class ChatResult:
     text: str
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    cost_usd: float | None = None
+    cached_tokens: int = 0
 
 
 def split_data_uri(uri: str) -> tuple[str, str]:
