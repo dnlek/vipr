@@ -1,0 +1,186 @@
+"""Knowledge store: per-kind docs, exemplars, rules; BM25 + cosine fused with RRF."""
+
+from __future__ import annotations
+
+import array
+import json
+import sqlite3
+import time
+import uuid
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from orchestrator.harness import store
+from orchestrator.retrieve import bm25_rank, cosine_rank, rrf_fuse
+
+TYPES = ("doc", "exemplar", "rule")
+STATUSES = ("active", "proposed", "retired")
+HEADER = "Known for this task:"
+
+Embedder = Callable[[list[str]], list[list[float]]]
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS knowledge (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    type TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    text TEXT NOT NULL,
+    source TEXT,
+    dim INTEGER,
+    vector BLOB,
+    uses INTEGER NOT NULL DEFAULT 0,
+    wins INTEGER NOT NULL DEFAULT 0,
+    created REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS knowledge_kind ON knowledge(kind, status);
+"""
+
+
+def _conn(db: str | None) -> sqlite3.Connection:
+    conn = store._connect(store.resolve_path(db))
+    conn.executescript(_SCHEMA)
+    return conn
+
+
+def _pack(vec: list[float]) -> bytes:
+    return array.array("f", vec).tobytes()
+
+
+def _unpack(blob: bytes) -> list[float]:
+    a = array.array("f")
+    a.frombytes(blob)
+    return a.tolist()
+
+
+def add(
+    kind: str,
+    type: str,
+    texts: list[str],
+    source: str | None = None,
+    embed: Embedder | None = None,
+    db: str | None = None,
+    status: str = "active",
+) -> list[str]:
+    """Store one item per text; returns the new ids. Vectors only when `embed` is given."""
+    if type not in TYPES:
+        raise ValueError(f"unknown type: {type!r}")
+    if status not in STATUSES:
+        raise ValueError(f"unknown status: {status!r}")
+    texts = [t for t in texts if t.strip()]
+    if not texts:
+        return []
+    vecs: list[list[float] | None] = list(embed(texts)) if embed else [None] * len(texts)
+    now = time.time()
+    ids = [uuid.uuid4().hex[:12] for _ in texts]
+    rows = [
+        (i, kind, type, status, t, source, len(v) if v else None, _pack(v) if v else None, now)
+        for i, t, v in zip(ids, texts, vecs, strict=True)
+    ]
+    conn = _conn(db)
+    with conn:
+        conn.executemany(
+            "INSERT INTO knowledge (id, kind, type, status, text, source, dim, vector, created)"
+            " VALUES (?,?,?,?,?,?,?,?,?)",
+            rows,
+        )
+    return ids
+
+
+def search(
+    kind: str,
+    query: str,
+    k: int = 5,
+    max_tokens: int = 500,
+    embed: Embedder | list[float] | None = None,
+    db: str | None = None,
+) -> list[dict[str, Any]]:
+    """Top `k` active items of `kind` ({id, type, text}), cut to `max_tokens`.
+
+    `embed` is an embedder, or an already-computed query vector (None: BM25 only).
+    """
+    rows = _conn(db).execute(
+        "SELECT id, type, text, dim, vector FROM knowledge WHERE kind=? AND status='active'"
+        " ORDER BY created, rowid",
+        (kind,),
+    ).fetchall()  # fmt: skip
+    if not rows:
+        return []
+    rankings = [bm25_rank(query, [r[2] for r in rows])]
+    qvec = embed if isinstance(embed, list) else (embed([query])[0] if embed else None)
+    if qvec:
+        idx = [i for i, r in enumerate(rows) if r[4] and r[3] == len(qvec)]
+        order = cosine_rank(qvec, [_unpack(rows[i][4]) for i in idx])
+        rankings.append([idx[j] for j in order])
+    from orchestrator.index import _encoding
+
+    enc = _encoding()
+    out: list[dict[str, Any]] = []
+    used = 0
+    for i in rrf_fuse(rankings)[:k]:
+        id_, type_, text = rows[i][:3]
+        n = len(enc.encode(text, disallowed_special=()))
+        if used + n > max_tokens:
+            break
+        used += n
+        out.append({"id": id_, "type": type_, "text": text})
+    return out
+
+
+def format_block(items: list[dict[str, Any]]) -> str:
+    """The system-prompt block for retrieved items; "" when there are none."""
+    if not items:
+        return ""
+    return HEADER + "\n" + "\n".join(f"- {it['text']}" for it in items)
+
+
+def bump_uses(ids: list[str], db: str | None = None) -> None:
+    if not ids:
+        return
+    conn = _conn(db)
+    with conn:
+        conn.executemany("UPDATE knowledge SET uses = uses + 1 WHERE id=?", [(i,) for i in ids])
+
+
+def bump_wins(ids: list[str], db: str | None = None) -> None:
+    if not ids:
+        return
+    conn = _conn(db)
+    with conn:
+        conn.executemany("UPDATE knowledge SET wins = wins + 1 WHERE id=?", [(i,) for i in ids])
+
+
+def ls(kind: str | None = None, db: str | None = None) -> list[dict[str, Any]]:
+    sql = "SELECT id, kind, type, status, uses, wins, source, text FROM knowledge"
+    args: tuple[str, ...] = ()
+    if kind:
+        sql += " WHERE kind=?"
+        args = (kind,)
+    cur = _conn(db).execute(sql + " ORDER BY created, rowid", args)
+    cols = [c[0] for c in cur.description]
+    return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+
+
+def split_file(path: str | Path) -> list[str]:
+    """One text per markdown `##` section, or per JSONL line (its `text` field, else the line)."""
+    p = Path(path)
+    body = p.read_text(encoding="utf-8")
+    if p.suffix.lower() == ".jsonl":
+        out = []
+        for line in body.splitlines():
+            if not line.strip():
+                continue
+            v = json.loads(line)
+            ok = isinstance(v, dict) and isinstance(v.get("text"), str)
+            out.append(v["text"] if ok else line.strip())
+        return out
+    parts: list[str] = []
+    cur: list[str] = []
+    for line in body.splitlines():
+        if line.startswith("## ") and cur:
+            parts.append("\n".join(cur))
+            cur = []
+        cur.append(line)
+    parts.append("\n".join(cur))
+    return [s.strip() for s in parts if s.strip()]

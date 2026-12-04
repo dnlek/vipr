@@ -25,6 +25,9 @@ NO_IO_MODULES = {
     "store.py",
     "prices.py",
     "stats.py",
+    "knowledge.py",
+    "router.py",
+    "learn.py",
 }
 IO_BUILTINS = {"input", "print"}
 

@@ -47,6 +47,7 @@ class Result:
     vector: list[list[float]] | None = None
     calls: list[dict[str, Any]] = field(default_factory=list)
     estimate_usd: float | None = None
+    routed: bool | None = None
     knowledge_ids: list[str] = field(default_factory=list)
     error: dict[str, str] | None = None
 
@@ -83,7 +84,15 @@ def _bad(msg: str) -> Result:
 def run_job(job: Job, db: str | None = None) -> Result:
     """Run one job; every call is logged to the store at `db` (see store.resolve_path)."""
     if job.op == "outcome":
-        store.record_outcome(db, job.task_id, job.attempt, bool(job.ok), job.problems)
+        from orchestrator import index
+
+        try:
+            embed = index.default_embedder() if job.ok else None
+        except Exception:  # no embedder: exemplar dedup falls back to exact text
+            embed = None
+        # shortcut: the exemplar embed at outcome time is not logged as a call;
+        # log it when embed cost shows
+        store.record_outcome(db, job.task_id, job.attempt, bool(job.ok), job.problems, embed=embed)
         return Result(ok=True)
     if job.op == "vision" and not job.image:
         return _bad("missing field: image")
@@ -92,15 +101,32 @@ def run_job(job: Job, db: str | None = None) -> Result:
 
     from orchestrator.harness import prices
 
-    knowledge = ""  # hook: knowledge block lands with #194 g
+    arms = _arms(job)
+    if arms:
+        job.arm = ",".join(f"{f}={a}" for f, a in sorted(arms.items()))
+    knowledge, knowledge_ids, embed_calls = "", [], []
+    knowledge_on = arms.get("knowledge", "a") == "a"
+    if knowledge_on and job.knowledge and job.op in ("chat", "vision", "estimate"):
+        knowledge, knowledge_ids, embed_calls = _knowledge(job, db)
     if job.op == "estimate":
         models = [c.get("model", "") for c in job.choices]
         per_choice = [
             {"model": m, "estimate_usd": prices.estimate(job, m, db, knowledge)} for m in models
         ]
         first = per_choice[0]["estimate_usd"] if per_choice else None
-        return Result(ok=True, calls=per_choice, estimate_usd=first)
-    est = None
+        return Result(ok=True, calls=per_choice, estimate_usd=first, knowledge_ids=knowledge_ids)
+    est, routed = None, None
+    if job.op in ("chat", "vision") and len(job.choices) > 1:
+        from orchestrator import config as _cfg
+        from orchestrator.harness import router
+        from orchestrator.harness import stats as _stats
+
+        if arms.get("route", "a") == "a" and _cfg.harness_route():
+            costs = {
+                c.get("model", ""): prices.estimate(job, c.get("model", ""), db, knowledge)
+                for c in job.choices
+            }
+            job.choices, routed = router.order(job, _stats.stats(db), costs)
     if job.op in ("chat", "vision") and job.choices:
         est = prices.estimate(job, job.choices[0]["model"], db, knowledge)
         if job.budget_usd is not None and est is not None and est > job.budget_usd:
@@ -123,7 +149,8 @@ def run_job(job: Job, db: str | None = None) -> Result:
     user: dict[str, Any] = {"role": "user", "content": job.prompt}
     if job.op == "vision":
         user["images"] = [f"data:{job.mime or 'image/png'};base64,{job.image}"]
-    messages = ([{"role": "system", "content": job.system}] if job.system else []) + [user]
+    system = "\n\n".join(p for p in (knowledge, job.system) if p)
+    messages = ([{"role": "system", "content": system}] if system else []) + [user]
 
     # shortcut: swaps process-wide provider, not thread-safe; upgrade for concurrent jobs
     def call(ch: dict[str, str]) -> str:
@@ -163,18 +190,87 @@ def run_job(job: Job, db: str | None = None) -> Result:
                 usage.set_sink(None)
         else:
             res = run_choices(job, call)
+            res.calls = embed_calls + res.calls
     finally:
         config.LLM_PROVIDER = prev
         per_model = {job.choices[0]["model"]: est} if job.choices else {}
         for c in res.calls if res else calls:
             m = c.get("model")
+            if c.get("embed"):
+                continue
             if job.op in ("chat", "vision") and m and m not in per_model:
                 per_model[m] = prices.estimate(job, m, db, knowledge)
             c["estimate_usd"] = per_model.get(m, est)
         if res:
-            store.record_calls(db, job, uuid.uuid4().hex, res.calls)
+            store.record_calls(
+                db, job, uuid.uuid4().hex, res.calls, output=res.text, knowledge_ids=knowledge_ids
+            )
     res.estimate_usd = est
+    res.routed = routed
+    res.knowledge_ids = knowledge_ids
     return res
+
+
+def _arms(job: Job) -> dict[str, str]:
+    """Per-feature arm: from job.arm ("knowledge=b,route=a"), else [harness] ab by task_id hash."""
+    import hashlib
+
+    from orchestrator import config
+
+    out = {}
+    for part in (job.arm or "").split(","):
+        f, _, a = part.partition("=")
+        if f and a in ("a", "b"):
+            out[f.strip()] = a
+    for f, share in config.harness_ab().items():
+        if f not in out:
+            h = hashlib.sha256(f"{job.task_id}:{f}".encode()).digest()[0] / 256
+            out[f] = "a" if h < share else "b"
+    return out
+
+
+def _knowledge(job: Job, db: str | None) -> tuple[str, list[str], list[dict[str, Any]]]:
+    """Retrieve the knowledge block; the prompt embed (chat/vision only) is logged as a call."""
+    from orchestrator import config, index, usage
+    from orchestrator.harness import knowledge as kn
+
+    k = job.knowledge or {}
+    calls: list[dict[str, Any]] = []
+    embedder = None
+    if job.op != "estimate":  # estimates stay free: BM25 only
+        try:
+            embedder = index.default_embedder()
+        except Exception:
+            embedder = None
+    qvec = None
+    if embedder:
+        usage.set_sink(
+            lambda ev: calls.append(
+                {
+                    "model": ev.model,
+                    "provider": ev.served_by or ev.provider,
+                    "tokens_in": ev.prompt_tokens,
+                    "cost_usd": ev.cost_usd,
+                    "ms": ev.duration_ms,
+                    "outcome": ev.outcome,
+                    "embed": True,
+                }
+            )
+        )
+        try:
+            qvec = embedder([job.prompt])[0]
+            if not calls:  # embedder emitted no usage event: still log the call
+                calls.append({"model": config.EMBED_MODEL, "outcome": "ok", "embed": True})
+        except Exception as e:  # BM25 only when the embedder is down
+            calls.append({"model": config.EMBED_MODEL, "outcome": f"error: {e}", "embed": True})
+        finally:
+            usage.set_sink(None)
+    items = kn.search(
+        job.kind, job.prompt, k.get("k", 5), k.get("max_tokens", 500), embed=qvec, db=db
+    )
+    if job.op != "estimate":
+        kn.bump_uses([i["id"] for i in items], db)
+    return kn.format_block(items), [i["id"] for i in items], calls
 
 
 def _perr(e: Exception) -> dict[str, str]:
