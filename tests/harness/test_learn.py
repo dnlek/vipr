@@ -109,3 +109,15 @@ def test_harness_learn_defaults_and_string(monkeypatch):
         config, "load_config_file", lambda _d: {"harness": {"learn": {"approve": "queue"}}}
     )
     assert config.harness_learn()["approve"] == {"exemplar": "queue", "rule": "queue"}
+
+def test_exemplar_keeps_short_prompt_and_full_output(tmp_path):
+    from orchestrator.index import _encoding
+
+    db = str(tmp_path / "h.db")
+    out = "answer " * 300
+    call(db, job(prompt="alpha " * 1000), out)
+    store.record_outcome(db, "t1", 1, True, [], embed=fake_embed)
+    [ex] = [r for r in knowledge.ls("summary", db) if r["type"] == "exemplar"]
+    task = ex["text"].split("\nAnswer:\n")[0].removeprefix("Task: ")
+    assert len(_encoding().encode(task)) <= 80
+    assert ex["text"].endswith(out)
