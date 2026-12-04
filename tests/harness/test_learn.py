@@ -1,6 +1,7 @@
 import sqlite3
 from types import SimpleNamespace
 
+from orchestrator import config
 from orchestrator.harness import knowledge, learn, store
 
 
@@ -31,7 +32,7 @@ def test_fail_then_pass_makes_exemplar_and_lesson(tmp_path):
     call(db, job(attempt=2), "good", [kid])
     store.record_outcome(db, "t1", 2, True, [], embed=fake_embed)
     ex = [r for r in knowledge.ls("summary", db) if r["type"] == "exemplar"]
-    assert len(ex) == 1 and ex[0]["status"] == "active" and "good" in ex[0]["text"]
+    assert len(ex) == 1 and ex[0]["status"] == "trial" and "good" in ex[0]["text"]
     assert rows(db, "select kind, problems from lessons") == [("summary", '["too long"]')]
     assert [r["wins"] for r in knowledge.ls("summary", db) if r["id"] == kid] == [1]
 
@@ -62,4 +63,49 @@ def test_cap_retires_least_used(tmp_path, monkeypatch):
         call(db, job(task=f"t{i}", prompt=f"p{i}"), "o")
         store.record_outcome(db, f"t{i}", 1, True, [], embed=emb)
     st = [r["status"] for r in knowledge.ls("summary", db)]
-    assert sorted(st) == ["active", "active", "retired"]
+    assert sorted(st) == ["retired", "trial", "trial"]
+
+
+def _policy(monkeypatch, approve):
+    monkeypatch.setattr(
+        config, "harness_learn", lambda: {"approve": approve}
+    )
+
+
+def _status(db, monkeypatch, approve):
+    _policy(monkeypatch, approve)
+    call(db, job(), "out")
+    store.record_outcome(db, "t1", 1, True, [], embed=fake_embed)
+    return [r for r in knowledge.ls("summary", db) if r["type"] == "exemplar"]
+
+
+def test_ask_policy_leaves_candidate(tmp_path, monkeypatch):
+    ex = _status(str(tmp_path / "h.db"), monkeypatch, {"exemplar": "ask"})
+    assert [r["status"] for r in ex] == ["candidate"]
+    assert ex[0]["source"] == "outcome:t1:1"
+
+
+def test_string_policy_applies_to_exemplars(tmp_path, monkeypatch):
+    ex = _status(str(tmp_path / "h.db"), monkeypatch, {"exemplar": "queue", "rule": "queue"})
+    assert [r["status"] for r in ex] == ["candidate"]
+
+
+def test_duplicate_of_trial_bumps_wins(tmp_path):
+    db = str(tmp_path / "h.db")
+    for t in ("t1", "t2"):
+        call(db, job(task=t), "out")
+        store.record_outcome(db, t, 1, True, [], embed=fake_embed)
+    ex = [r for r in knowledge.ls("summary", db) if r["type"] == "exemplar"]
+    assert [(r["status"], r["wins"]) for r in ex] == [("trial", 1)]
+
+
+def test_harness_learn_defaults_and_string(monkeypatch):
+    monkeypatch.setattr(config, "load_config_file", lambda _d: {})
+    assert config.harness_learn() == {
+        "approve": {"exemplar": "auto", "rule": "ask"},
+        "trial_share": 0.2, "trial_min": 20, "expire_days": 60,
+    }
+    monkeypatch.setattr(
+        config, "load_config_file", lambda _d: {"harness": {"learn": {"approve": "queue"}}}
+    )
+    assert config.harness_learn()["approve"] == {"exemplar": "queue", "rule": "queue"}

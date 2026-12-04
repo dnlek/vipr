@@ -15,33 +15,14 @@ from orchestrator.harness import store
 from orchestrator.retrieve import bm25_rank, cosine_rank, rrf_fuse
 
 TYPES = ("doc", "exemplar", "rule")
-STATUSES = ("active", "proposed", "retired")
+STATUSES = ("candidate", "trial", "active", "retired")
 HEADER = "Known for this task:"
 
 Embedder = Callable[[list[str]], list[list[float]]]
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS knowledge (
-    id TEXT PRIMARY KEY,
-    kind TEXT NOT NULL,
-    type TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'active',
-    text TEXT NOT NULL,
-    source TEXT,
-    dim INTEGER,
-    vector BLOB,
-    uses INTEGER NOT NULL DEFAULT 0,
-    wins INTEGER NOT NULL DEFAULT 0,
-    created REAL NOT NULL
-);
-CREATE INDEX IF NOT EXISTS knowledge_kind ON knowledge(kind, status);
-"""
-
 
 def _conn(db: str | None) -> sqlite3.Connection:
-    conn = store._connect(store.resolve_path(db))
-    conn.executescript(_SCHEMA)
-    return conn
+    return store._connect(store.resolve_path(db))
 
 
 def _pack(vec: list[float]) -> bytes:
@@ -61,11 +42,13 @@ def add(
     source: str | None = None,
     embed: Embedder | None = None,
     db: str | None = None,
-    status: str = "active",
+    status: str | None = None,
+    scope: str | None = None,
 ) -> list[str]:
     """Store one item per text; returns the new ids. Vectors only when `embed` is given."""
     if type not in TYPES:
         raise ValueError(f"unknown type: {type!r}")
+    status = status or ("active" if type == "doc" else "candidate")
     if status not in STATUSES:
         raise ValueError(f"unknown status: {status!r}")
     texts = [t for t in texts if t.strip()]
@@ -75,14 +58,25 @@ def add(
     now = time.time()
     ids = [uuid.uuid4().hex[:12] for _ in texts]
     rows = [
-        (i, kind, type, status, t, source, len(v) if v else None, _pack(v) if v else None, now)
+        (
+            i,
+            kind,
+            type,
+            status,
+            t,
+            source,
+            len(v) if v else None,
+            _pack(v) if v else None,
+            now,
+            scope,
+        )
         for i, t, v in zip(ids, texts, vecs, strict=True)
     ]
     conn = _conn(db)
     with conn:
         conn.executemany(
-            "INSERT INTO knowledge (id, kind, type, status, text, source, dim, vector, created)"
-            " VALUES (?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO knowledge (id, kind, type, status, text, source, dim, vector, created,"
+            " scope) VALUES (?,?,?,?,?,?,?,?,?,?)",
             rows,
         )
     return ids
@@ -139,8 +133,12 @@ def bump_uses(ids: list[str], db: str | None = None) -> None:
     if not ids:
         return
     conn = _conn(db)
+    now = time.time()
     with conn:
-        conn.executemany("UPDATE knowledge SET uses = uses + 1 WHERE id=?", [(i,) for i in ids])
+        conn.executemany(
+            "UPDATE knowledge SET uses = uses + 1, last_used=? WHERE id=?",
+            [(now, i) for i in ids],
+        )
 
 
 def bump_wins(ids: list[str], db: str | None = None) -> None:
@@ -149,6 +147,37 @@ def bump_wins(ids: list[str], db: str | None = None) -> None:
     conn = _conn(db)
     with conn:
         conn.executemany("UPDATE knowledge SET wins = wins + 1 WHERE id=?", [(i,) for i in ids])
+
+
+def get(id: str, db: str | None = None) -> dict[str, Any] | None:
+    cur = _conn(db).execute("SELECT * FROM knowledge WHERE id=?", (id,))
+    row = cur.fetchone()
+    return dict(zip([c[0] for c in cur.description], row, strict=True)) if row else None
+
+
+def _stamp(by: str) -> str:
+    return f"{by} {time.strftime('%Y-%m-%d')}"
+
+
+def set_status(id: str, status: str, by: str, db: str | None = None) -> None:
+    if status not in STATUSES:
+        raise ValueError(f"unknown status: {status!r}")
+    conn = _conn(db)
+    with conn:
+        conn.execute(
+            "UPDATE knowledge SET status=?, reviewed=? WHERE id=?", (status, _stamp(by), id)
+        )
+
+
+def edit(id: str, text: str, embed: Embedder | None, by: str, db: str | None = None) -> None:
+    """Replace the text, re-embed when `embed` is given (else drop the stale vector)."""
+    vec = embed([text])[0] if embed else None
+    conn = _conn(db)
+    with conn:
+        conn.execute(
+            "UPDATE knowledge SET text=?, dim=?, vector=?, reviewed=? WHERE id=?",
+            (text, len(vec) if vec else None, _pack(vec) if vec else None, _stamp(by), id),
+        )
 
 
 def ls(kind: str | None = None, db: str | None = None) -> list[dict[str, Any]]:

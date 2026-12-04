@@ -154,6 +154,24 @@ def harness_ab() -> dict[str, float]:
     return {k: float(v) for k, v in ab.items()} if isinstance(ab, dict) else {}
 
 
+def harness_learn() -> dict:
+    """`[harness.learn]`: `approve` (string for all types, or table per type), trial settings."""
+    raw = load_config_file([Path.cwd()]).get("harness", {}).get("learn", {})
+    raw = raw if isinstance(raw, dict) else {}
+    approve = {"exemplar": "auto", "rule": "ask"}
+    ap = raw.get("approve")
+    if isinstance(ap, str):
+        approve = dict.fromkeys(approve, ap)
+    elif isinstance(ap, dict):
+        approve.update({str(k): str(v) for k, v in ap.items()})
+    return {
+        "approve": approve,
+        "trial_share": float(raw.get("trial_share", 0.2)),
+        "trial_min": int(raw.get("trial_min", 20)),
+        "expire_days": int(raw.get("expire_days", 60)),
+    }
+
+
 def user_vipr_config_path() -> Path:
     """Global defaults: ``~/.config/vipr/config.toml`` (optional)."""
     return Path.home() / ".config" / "vipr" / "config.toml"

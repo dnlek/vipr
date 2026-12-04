@@ -11,9 +11,9 @@ def fake_embed(texts):
     return [[1.0, 0.0] if "alpha" in t else [0.0, 1.0] for t in texts]
 
 
-def test_rare_term_ranks_first_and_proposed_hidden():
+def test_rare_term_ranks_first_and_candidate_hidden():
     knowledge.add("summary", "doc", DOCS, "f.md", fake_embed)
-    knowledge.add("summary", "doc", ["quokka quokka secret"], None, fake_embed, status="proposed")
+    knowledge.add("summary", "doc", ["quokka quokka secret"], None, fake_embed, status="candidate")
     knowledge.add("other", "doc", ["quokka elsewhere"], None, fake_embed)
     hits = knowledge.search("summary", "quokka", 5, 500, embed=fake_embed)
     assert hits[0]["text"] == "zyxwv quokka rare"
@@ -21,7 +21,7 @@ def test_rare_term_ranks_first_and_proposed_hidden():
 
 
 def test_max_tokens_cuts_block():
-    knowledge.add("k", "rule", ["one two three four five"] * 5)
+    knowledge.add("k", "rule", ["one two three four five"] * 5, status="active")
     assert len(knowledge.search("k", "one", 5, 100)) == 5
     assert len(knowledge.search("k", "one", 5, 12)) == 2
     assert knowledge.search("k", "one", 5, 1) == []

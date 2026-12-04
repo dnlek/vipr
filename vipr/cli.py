@@ -152,8 +152,12 @@ def main_knowledge(args: list[str]) -> None:
     a = sub.add_parser("add")
     a.add_argument("--kind", required=True)
     a.add_argument("--type", required=True, choices=knowledge.TYPES)
+    a.add_argument("--scope")
     a.add_argument("--db")
     a.add_argument("files", nargs="+")
+    rt = sub.add_parser("retire")
+    rt.add_argument("id")
+    rt.add_argument("--db")
     ls = sub.add_parser("ls")
     ls.add_argument("--kind")
     ls.add_argument("--db")
@@ -162,8 +166,15 @@ def main_knowledge(args: list[str]) -> None:
         from orchestrator.index import default_embedder
 
         texts = [t for f in ns.files for t in knowledge.split_file(f)]
-        ids = knowledge.add(ns.kind, ns.type, texts, ns.files[0], default_embedder(), ns.db)
+        ids = knowledge.add(ns.kind, ns.type, texts, ns.files[0], default_embedder(), ns.db,
+                        scope=ns.scope)
         print(f"added {len(ids)} {ns.type} item(s) to {ns.kind}")
+        return
+    if ns.cmd == "retire":
+        if knowledge.get(ns.id, ns.db) is None:
+            sys.exit(f"no such item: {ns.id}")
+        knowledge.set_status(ns.id, "retired", "cli", ns.db)
+        print(f"retired {ns.id}")
         return
     for r in knowledge.ls(ns.kind, ns.db):
         text = r["text"].replace("\n", " ")[:60]
@@ -194,12 +205,17 @@ def main(argv: list[str] | None = None) -> None:
         main_knowledge(argv_list[1:])
         return
 
+    if argv_list and argv_list[0] == "learn":
+        from vipr.learn_cli import main_learn
+
+        sys.exit(main_learn(argv_list[1:]))
+
     if argv_list and argv_list[0] == "init":
         from vipr.init import main as init_main
 
         sys.exit(init_main(argv_list[1:]))
 
-    sys.exit("usage: vipr {init [--yes] [--force],complete,knowledge,pilot,stats,tool} ...")
+    sys.exit("usage: vipr {init [--yes] [--force],complete,knowledge,learn,pilot,stats,tool} ...")
 
 
 if __name__ == "__main__":

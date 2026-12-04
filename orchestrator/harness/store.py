@@ -12,7 +12,7 @@ from typing import Any
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 DEFAULT_DB = "~/.local/share/vipr/harness.db"
 ENV_DB = "VIPR_HARNESS_DB"
 
@@ -21,14 +21,45 @@ CREATE TABLE IF NOT EXISTS calls(
   id INTEGER PRIMARY KEY, ts REAL, job_id TEXT, task_id TEXT, kind TEXT, attempt INTEGER,
   arm TEXT, model TEXT, provider TEXT, tokens_in INTEGER, tokens_out INTEGER, cached INTEGER,
   reasoning INTEGER, cost_usd REAL, estimate_usd REAL, ms INTEGER, outcome TEXT,
-  prompt TEXT, output TEXT, knowledge_ids TEXT);
+  prompt TEXT, output TEXT, knowledge_ids TEXT, scope TEXT, held_out TEXT);
 CREATE TABLE IF NOT EXISTS outcomes(
   task_id TEXT, attempt INTEGER, ts REAL, ok INTEGER, problems_json TEXT);
 CREATE TABLE IF NOT EXISTS prices(
   model TEXT PRIMARY KEY, prompt REAL, completion REAL, fetched_at REAL);
-CREATE TABLE IF NOT EXISTS lessons(kind TEXT, problems TEXT, ts REAL);
+CREATE TABLE IF NOT EXISTS lessons(kind TEXT, problems TEXT, ts REAL, scope TEXT, task_id TEXT);
+CREATE TABLE IF NOT EXISTS knowledge (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    type TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    text TEXT NOT NULL,
+    source TEXT,
+    dim INTEGER,
+    vector BLOB,
+    uses INTEGER NOT NULL DEFAULT 0,
+    wins INTEGER NOT NULL DEFAULT 0,
+    created REAL NOT NULL,
+    scope TEXT,
+    in_n INTEGER DEFAULT 0,
+    in_wins INTEGER DEFAULT 0,
+    out_n INTEGER DEFAULT 0,
+    out_wins INTEGER DEFAULT 0,
+    last_used REAL,
+    reviewed TEXT
+);
+CREATE INDEX IF NOT EXISTS knowledge_kind ON knowledge(kind, status);
+CREATE TABLE IF NOT EXISTS notices(event TEXT PRIMARY KEY, ts REAL);
 """
-_V3_COLUMNS = ("prompt", "output", "knowledge_ids")  # added to calls in v3
+# columns added after the first release of each table: (table, column, type)
+_ADDED = (
+    ("calls", "prompt", "TEXT"), ("calls", "output", "TEXT"), ("calls", "knowledge_ids", "TEXT"),
+    ("calls", "scope", "TEXT"), ("calls", "held_out", "TEXT"),
+    ("lessons", "scope", "TEXT"), ("lessons", "task_id", "TEXT"),
+    ("knowledge", "scope", "TEXT"),
+    ("knowledge", "in_n", "INTEGER DEFAULT 0"), ("knowledge", "in_wins", "INTEGER DEFAULT 0"),
+    ("knowledge", "out_n", "INTEGER DEFAULT 0"), ("knowledge", "out_wins", "INTEGER DEFAULT 0"),
+    ("knowledge", "last_used", "REAL"), ("knowledge", "reviewed", "TEXT"),
+)  # fmt: skip
 
 # shortcut: one cached connection per (process, path), never closed; upgrade if threads appear
 _conns: dict[str, sqlite3.Connection] = {}
@@ -48,10 +79,11 @@ def _connect(path: Path) -> sqlite3.Connection:
         conn.execute("PRAGMA journal_mode=WAL")
         if conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
             conn.executescript(_SCHEMA)
-            have = {r[1] for r in conn.execute("PRAGMA table_info(calls)")}
-            for col in _V3_COLUMNS:
+            for table, col, typ in _ADDED:
+                have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
                 if col not in have:
-                    conn.execute(f"ALTER TABLE calls ADD COLUMN {col} TEXT")
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+            conn.execute("UPDATE knowledge SET status='candidate' WHERE status='proposed'")
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         _conns[key] = conn
     return conn
@@ -80,6 +112,7 @@ def record_calls(
     on the last non-embed call row."""
     ts = time.time()
     learn_on = bool(getattr(job, "learn", True))
+    scope = getattr(job, "scope", None)
     last = max((i for i, c in enumerate(calls) if not c.get("embed")), default=-1)
     rows = [
         (
@@ -90,16 +123,18 @@ def record_calls(
             job.prompt if learn_on and i == last else None,
             output if learn_on and i == last else None,
             json.dumps(knowledge_ids or []) if learn_on and i == last else None,
+            scope,
         )
         for i, c in enumerate(calls)
     ]  # fmt: skip
     sql = (
         "INSERT INTO calls(ts, job_id, task_id, kind, attempt, arm, model, provider, tokens_in,"
         " tokens_out, cached, reasoning, cost_usd, estimate_usd, ms, outcome,"
-        " prompt, output, knowledge_ids)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        " prompt, output, knowledge_ids, scope)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
     )
     return _write(db, sql, rows)
+
 
 def record_outcome(
     db: str | None,
