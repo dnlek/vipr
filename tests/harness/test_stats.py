@@ -37,6 +37,7 @@ def test_stats_by_model_exact():
     x = rows["m/x"]
     assert x["calls"] == 4
     assert x["pass_rate"] == pytest.approx(2 / 3)
+    assert (x["outcomes"], x["wins"]) == (3, 2)
     assert x["cost_p50"] == pytest.approx(1.5)
     assert x["cost_p90"] == pytest.approx(2.7)
     assert x["total_cost"] == pytest.approx(6.0)
