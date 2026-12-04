@@ -22,7 +22,7 @@ def test_job_arm_overrides(monkeypatch):
 def test_b_arm_skips_knowledge_and_records_arm(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "harness_ab", lambda: {})
     called = []
-    monkeypatch.setattr(jobmod, "_knowledge", lambda j, d: called.append(1) or ("K", [], []))
+    monkeypatch.setattr(jobmod, "_knowledge", lambda j, d: called.append(1) or ("K", [], [], []))
     sent = []
 
     def chat(messages, **kw):

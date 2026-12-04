@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import array
+import hashlib
 import json
 import sqlite3
 import time
@@ -89,18 +90,24 @@ def search(
     max_tokens: int = 500,
     embed: Embedder | list[float] | None = None,
     db: str | None = None,
-) -> list[dict[str, Any]]:
-    """Top `k` active items of `kind` ({id, type, text}), cut to `max_tokens`.
+    task_id: str = "",
+    trial_share: float | None = None,
+    scope: str | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """(items, held_out_ids): top `k` active/trial items of `kind` ({id, type, text}), cut to
+    `max_tokens`. A trial item is served when sha256(task_id:id)[0]/256 < trial_share (stable per
+    task, so every attempt agrees), else held out and its slot goes to the next item.
 
     `embed` is an embedder, or an already-computed query vector (None: BM25 only).
     """
     rows = _conn(db).execute(
-        "SELECT id, type, text, dim, vector FROM knowledge WHERE kind=? AND status='active'"
-        " ORDER BY created, rowid",
-        (kind,),
+        "SELECT id, type, text, dim, vector, status FROM knowledge"
+        " WHERE kind=? AND status IN ('active','trial')"
+        " AND (scope IS NULL OR scope = ?) ORDER BY created, rowid",
+        (kind, scope),
     ).fetchall()  # fmt: skip
     if not rows:
-        return []
+        return [], []
     rankings = [bm25_rank(query, [r[2] for r in rows])]
     qvec = embed if isinstance(embed, list) else (embed([query])[0] if embed else None)
     if qvec:
@@ -110,16 +117,28 @@ def search(
     from orchestrator.index import _encoding
 
     enc = _encoding()
+    if trial_share is None:
+        from orchestrator import config
+
+        trial_share = config.harness_learn()["trial_share"]
     out: list[dict[str, Any]] = []
+    held: list[str] = []
     used = 0
-    for i in rrf_fuse(rankings)[:k]:
+    for i in rrf_fuse(rankings):
+        if len(out) >= k:
+            break
         id_, type_, text = rows[i][:3]
+        if rows[i][5] == "trial":
+            h = hashlib.sha256(f"{task_id}:{id_}".encode()).digest()[0] / 256
+            if h >= trial_share:
+                held.append(id_)
+                continue
         n = len(enc.encode(text, disallowed_special=()))
         if used + n > max_tokens:
             break
         used += n
         out.append({"id": id_, "type": type_, "text": text})
-    return out
+    return out, held
 
 
 def format_block(items: list[dict[str, Any]]) -> str:

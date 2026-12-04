@@ -107,9 +107,10 @@ def record_calls(
     calls: list[dict[str, Any]],
     output: str | None = None,
     knowledge_ids: list[str] | None = None,
+    held_out: list[str] | None = None,
 ) -> bool:
-    """`output` and `knowledge_ids` are kept (with the prompt) only when `job.learn` is true,
-    on the last non-embed call row."""
+    """`output`, `knowledge_ids` and `held_out` are kept (with the prompt) only when
+    `job.learn` is true, on the last non-embed call row."""
     ts = time.time()
     learn_on = bool(getattr(job, "learn", True))
     scope = getattr(job, "scope", None)
@@ -124,14 +125,15 @@ def record_calls(
             output if learn_on and i == last else None,
             json.dumps(knowledge_ids or []) if learn_on and i == last else None,
             scope,
+            json.dumps(held_out or []) if learn_on and i == last else None,
         )
         for i, c in enumerate(calls)
     ]  # fmt: skip
     sql = (
         "INSERT INTO calls(ts, job_id, task_id, kind, attempt, arm, model, provider, tokens_in,"
         " tokens_out, cached, reasoning, cost_usd, estimate_usd, ms, outcome,"
-        " prompt, output, knowledge_ids, scope)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        " prompt, output, knowledge_ids, scope, held_out)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
     )
     return _write(db, sql, rows)
 
@@ -148,9 +150,13 @@ def record_outcome(
     sql = "INSERT INTO outcomes(task_id, attempt, ts, ok, problems_json) VALUES(?,?,?,?,?)"
     if not _write(db, sql, [row]):
         return False
-    if ok:
-        from orchestrator.harness import learn  # lazy: learn imports knowledge, which imports us
+    from orchestrator.harness import learn  # lazy: learn imports knowledge, which imports us
 
+    try:
+        learn.on_outcome(db, task_id, attempt, ok)
+    except Exception as e:  # a learning failure never fails the outcome
+        log.warning("harness learn failed: %s", e)
+    if ok:
         try:
             learn.on_pass(db, task_id, attempt, embed)
         except Exception as e:  # a learning failure never fails the outcome

@@ -36,6 +36,7 @@ class Job:
     knowledge: dict[str, int] | None = None  # {k, max_tokens}
     learn: bool = True
     arm: str | None = None
+    scope: str | None = None  # knowledge scope: own + global items
     ok: bool | None = None  # outcome: did the caller accept the output
     problems: list[Any] = field(default_factory=list)  # outcome: why not
 
@@ -104,10 +105,10 @@ def run_job(job: Job, db: str | None = None) -> Result:
     arms = _arms(job)
     if arms:
         job.arm = ",".join(f"{f}={a}" for f, a in sorted(arms.items()))
-    knowledge, knowledge_ids, embed_calls = "", [], []
+    knowledge, knowledge_ids, held_out, embed_calls = "", [], [], []
     knowledge_on = arms.get("knowledge", "a") == "a"
     if knowledge_on and job.knowledge and job.op in ("chat", "vision", "estimate"):
-        knowledge, knowledge_ids, embed_calls = _knowledge(job, db)
+        knowledge, knowledge_ids, held_out, embed_calls = _knowledge(job, db)
     if job.op == "estimate":
         models = [c.get("model", "") for c in job.choices]
         per_choice = [
@@ -203,7 +204,13 @@ def run_job(job: Job, db: str | None = None) -> Result:
             c["estimate_usd"] = per_model.get(m, est)
         if res:
             store.record_calls(
-                db, job, uuid.uuid4().hex, res.calls, output=res.text, knowledge_ids=knowledge_ids
+                db,
+                job,
+                uuid.uuid4().hex,
+                res.calls,
+                output=res.text,
+                knowledge_ids=knowledge_ids,
+                held_out=held_out,
             )
     res.estimate_usd = est
     res.routed = routed
@@ -229,7 +236,7 @@ def _arms(job: Job) -> dict[str, str]:
     return out
 
 
-def _knowledge(job: Job, db: str | None) -> tuple[str, list[str], list[dict[str, Any]]]:
+def _knowledge(job: Job, db: str | None) -> tuple[str, list[str], list[str], list[dict[str, Any]]]:
     """Retrieve the knowledge block; the prompt embed (chat/vision only) is logged as a call."""
     from orchestrator import config, index, usage
     from orchestrator.harness import knowledge as kn
@@ -265,12 +272,13 @@ def _knowledge(job: Job, db: str | None) -> tuple[str, list[str], list[dict[str,
             calls.append({"model": config.EMBED_MODEL, "outcome": f"error: {e}", "embed": True})
         finally:
             usage.set_sink(None)
-    items = kn.search(
-        job.kind, job.prompt, k.get("k", 5), k.get("max_tokens", 500), embed=qvec, db=db
-    )
+    items, held = kn.search(
+        job.kind, job.prompt, k.get("k", 5), k.get("max_tokens", 500), embed=qvec, db=db,
+        task_id=job.task_id, scope=job.scope,
+    )  # fmt: skip
     if job.op != "estimate":
         kn.bump_uses([i["id"] for i in items], db)
-    return kn.format_block(items), [i["id"] for i in items], calls
+    return kn.format_block(items), [i["id"] for i in items], held, calls
 
 
 def _perr(e: Exception) -> dict[str, str]:
