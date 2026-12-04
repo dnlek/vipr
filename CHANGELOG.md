@@ -1,5 +1,8 @@
 # Changelog
 
+## 2026-12-03
+- #194 a: `orchestrator/harness/job.py` (`Job`, `Result`, `parse_job` raising `JobError`, `run_job` for `op: chat` through `ollama_chat` with the first choice, calls collected via `usage.set_sink`; other ops return `unsupported_op`) and `vipr complete` (one JSON job on stdin, one JSON line out; bad job → `{"ok": false, "error": {"code": "bad_job"}}`, exit 0). Tests: `tests/harness/test_job.py`; `job.py` added to `NO_IO_MODULES`.
+
 ## 2026-12-02
 - #193 a: remote control is on by default for `vipr pilot` sessions (`Config.rc` defaults to `1`); `--no-rc` or `RC=0` turns it off, `--rc[=NAME]` unchanged. `rc_name`/`claude_cmd` now live once in `vipr/pilot/loop.py` (`hub.py` re-exports, `cli._session` and the `repl` execv call it). `--help` drops the stale "not ported yet" hub/chat lines. Tests: `tests/pilot/test_cli.py` (+2).
 - #193 b: gate events go through the `Frontend` port: `ClaudeHubFrontend.gates(items)` replaces the unused `ask(packet)` and writes the `gates waiting (n): …` line; `run()` takes `frontend=` (default `ClaudeHubFrontend(cfg.root)` in hub mode) and calls it once per distinct gate set. Tests: `tests/pilot/test_cli.py` (+1), `tests/pilot/test_hub.py` (rewritten).

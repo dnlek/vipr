@@ -20,6 +20,7 @@ NO_IO_MODULES = {
     "implement.py",
     "fixes.py",
     "pr_resume.py",
+    "job.py",
 }
 IO_BUILTINS = {"input", "print"}
 

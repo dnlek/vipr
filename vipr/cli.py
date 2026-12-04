@@ -97,6 +97,18 @@ def main_tool(argv: list[str]) -> None:
     print(out.rstrip("\n"))
 
 
+def main_complete() -> None:
+    """Read one JSON job on stdin, print one JSON result line (bad job: ok=false, exit 0)."""
+    from orchestrator.harness.job import JobError, parse_job, run_job
+
+    try:
+        result = run_job(parse_job(json.loads(sys.stdin.read())))
+        out = result.to_dict()
+    except (JobError, ValueError) as e:  # JSONDecodeError is a ValueError
+        out = {"ok": False, "error": {"code": "bad_job", "message": str(e)}}
+    print(json.dumps(out))
+
+
 def main(argv: list[str] | None = None) -> None:
     """Console script entry: ``vipr pilot …`` or ``vipr tool …`` (debugging)."""
     argv_list = list(sys.argv[1:] if argv is None else argv)
@@ -109,12 +121,16 @@ def main(argv: list[str] | None = None) -> None:
 
         sys.exit(pilot_main(argv_list[1:]))
 
+    if argv_list and argv_list[0] == "complete":
+        main_complete()
+        return
+
     if argv_list and argv_list[0] == "init":
         from vipr.init import main as init_main
 
         sys.exit(init_main(argv_list[1:]))
 
-    sys.exit("usage: vipr {init [--yes] [--force],pilot,tool} ...")
+    sys.exit("usage: vipr {init [--yes] [--force],complete,pilot,tool} ...")
 
 
 if __name__ == "__main__":
