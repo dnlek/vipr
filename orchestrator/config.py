@@ -143,6 +143,17 @@ GIT_ENABLED: bool = True
 GH_ENABLED: bool = True
 
 
+def harness_route() -> bool:
+    """`[harness] route` from the user and repo config; default false."""
+    return bool(load_config_file([Path.cwd()]).get("harness", {}).get("route", False))
+
+
+def harness_ab() -> dict[str, float]:
+    """`[harness] ab = {knowledge = 0.5, route = 0.5}`: share of tasks in arm `a` (feature on)."""
+    ab = load_config_file([Path.cwd()]).get("harness", {}).get("ab", {})
+    return {k: float(v) for k, v in ab.items()} if isinstance(ab, dict) else {}
+
+
 def user_vipr_config_path() -> Path:
     """Global defaults: ``~/.config/vipr/config.toml`` (optional)."""
     return Path.home() / ".config" / "vipr" / "config.toml"
