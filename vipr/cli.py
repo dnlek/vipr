@@ -142,6 +142,34 @@ def main_stats(args: list[str]) -> None:
         print("  ".join(c.ljust(w) for c, w in zip(row, widths, strict=True)).rstrip())
 
 
+def main_knowledge(args: list[str]) -> None:
+    import argparse
+
+    from orchestrator.harness import knowledge
+
+    p = argparse.ArgumentParser(prog="vipr knowledge")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    a = sub.add_parser("add")
+    a.add_argument("--kind", required=True)
+    a.add_argument("--type", required=True, choices=knowledge.TYPES)
+    a.add_argument("--db")
+    a.add_argument("files", nargs="+")
+    ls = sub.add_parser("ls")
+    ls.add_argument("--kind")
+    ls.add_argument("--db")
+    ns = p.parse_args(args)
+    if ns.cmd == "add":
+        from orchestrator.index import default_embedder
+
+        texts = [t for f in ns.files for t in knowledge.split_file(f)]
+        ids = knowledge.add(ns.kind, ns.type, texts, ns.files[0], default_embedder(), ns.db)
+        print(f"added {len(ids)} {ns.type} item(s) to {ns.kind}")
+        return
+    for r in knowledge.ls(ns.kind, ns.db):
+        text = r["text"].replace("\n", " ")[:60]
+        print(f"{r['id']}  {r['kind']}  {r['type']}  {r['status']}  uses={r['uses']}  {text}")
+
+
 def main(argv: list[str] | None = None) -> None:
     """Console script entry: ``vipr pilot …`` or ``vipr tool …`` (debugging)."""
     argv_list = list(sys.argv[1:] if argv is None else argv)
@@ -162,12 +190,16 @@ def main(argv: list[str] | None = None) -> None:
         main_stats(argv_list[1:])
         return
 
+    if argv_list and argv_list[0] == "knowledge":
+        main_knowledge(argv_list[1:])
+        return
+
     if argv_list and argv_list[0] == "init":
         from vipr.init import main as init_main
 
         sys.exit(init_main(argv_list[1:]))
 
-    sys.exit("usage: vipr {init [--yes] [--force],complete,pilot,stats,tool} ...")
+    sys.exit("usage: vipr {init [--yes] [--force],complete,knowledge,pilot,stats,tool} ...")
 
 
 if __name__ == "__main__":
