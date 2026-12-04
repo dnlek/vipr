@@ -51,6 +51,47 @@ def precedents_block(cfg: dict, diff: str) -> str:
         f"- {t}\n" for t in found
     )
 
+REVIEW_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "perspective": {"type": "string"},
+        "role": {"type": "string"},
+        "score": {"type": "number"},
+        "verdict": {"type": "string", "enum": ["approve", "request_changes"]},
+        "summary": {"type": "string"},
+        "action_items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "file": {"type": "string"},
+                    "line": {"type": ["number", "null"]},
+                    "problem": {"type": "string"},
+                    "fix": {"type": "string"},
+                },
+                "required": ["problem", "fix"],
+            },
+        },
+    },
+    "required": ["score", "verdict", "action_items"],
+}
+
+SYNTH_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "action_items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"problem": {"type": "string"}, "fix": {"type": "string"}},
+                "required": ["problem", "fix"],
+            },
+        },
+        "tradeoffs": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["action_items", "tradeoffs"],
+}
+
 RUBRIC = ("correctness", "security", "maintainability", "test_coverage")
 _DEFAULT_WEIGHTS = dict.fromkeys(RUBRIC, 1.0)
 # per-perspective rubric weights; unlisted perspectives use _DEFAULT_WEIGHTS
@@ -63,6 +104,16 @@ SCORES_PROMPT = (
     '\nAlso include "scores": {"correctness": 0-3, "security": 0-3, '
     '"maintainability": 0-3, "test_coverage": 0-3} (integers, 3 = best).'
 )
+
+
+def _capped_repo_map() -> str:
+    from .index import _encoding
+    from .repo_map import build_repo_map
+
+    enc = _encoding()
+    toks = enc.encode(build_repo_map(config.WORK_DIR))
+    limit = int(config.AGENT_REPO_MAP_TOKENS)
+    return enc.decode(toks[:limit])
 
 
 def scores_total(scores, perspective_name: str) -> float | None:
@@ -228,6 +279,7 @@ def run_review(
             task_id=task["id"],
             tag=perspective["name"],
             role="review",
+            repo_map=_capped_repo_map(),
         )
         if result is None:
             result = _parse_plain_review("", perspective)
@@ -240,6 +292,7 @@ def run_review(
             tag=_tag,
             think=False,
             role="review",
+            schema=REVIEW_SCHEMA,
         )
         _log_thinking(raw, tag=perspective["name"])
         result = extract_json(raw or "")
@@ -265,6 +318,7 @@ def run_review(
                 tag=_tag,
                 think=False,
                 role="review",
+                schema=REVIEW_SCHEMA,
             )
             _log_thinking(raw2, tag=perspective["name"])
             result = extract_json(raw2 or "")
@@ -339,6 +393,7 @@ def synthesize_reviews(reviews: list[dict]) -> dict:
             temperature=0.1,
             max_tokens=2048,
             tag="synthesize",
+            schema=SYNTH_SCHEMA,
         )
         items = res.get("action_items") if isinstance(res, dict) else None
         if not isinstance(items, list):

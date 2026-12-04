@@ -100,6 +100,36 @@ class TestAgentLoop(unittest.TestCase):
                 )
         assert exec_mock.call_count == 2
 
+    def test_repo_map_in_system_once_and_keywordless_call_skipped(self):
+        seen = []
+        replies = iter([
+            json.dumps({"tool": "repo_map", "args": {}}),
+            json.dumps({"tool": "repo_map", "args": {"keyword": "foo"}}),
+            json.dumps({"answer": "ok"}),
+        ])
+
+        def chat(msgs, **kw):
+            seen.append(list(msgs))
+            return next(replies)
+
+        exec_mock = MagicMock(return_value="KW")
+        with (
+            patch("orchestrator.agent_loop.ollama_chat", side_effect=chat),
+            patch("orchestrator.agent_loop.execute_tool", exec_mock),
+        ):
+            run_agent_loop(
+                [{"role": "system", "content": "SYS"}, {"role": "user", "content": "x"}],
+                work_dir=self.work_dir,
+                max_rounds=5,
+                repo_map="MAPBODY",
+            )
+        assert seen[0][0]["content"].count("MAPBODY") == 1
+        assert exec_mock.call_count == 1
+        assert exec_mock.call_args[0][1] == {"keyword": "foo"}
+        assert any(
+            "repo map already in system message" in str(m["content"]) for m in seen[1]
+        )
+
     def test_duplicate_tool_streak_aborts_loop(self):
         config.AGENT_DUPLICATE_TOOL_STREAK_WARN = 3
         config.AGENT_DUPLICATE_TOOL_STREAK_ABORT = 4
@@ -114,3 +144,81 @@ class TestAgentLoop(unittest.TestCase):
                 max_rounds=20,
             )
         assert result is None
+
+
+class TestCompaction(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.work_dir = Path(self.tmp.name)
+        self._orig = (
+            config.AGENT_TOOL_OUTPUT_TOKENS,
+            config.AGENT_CONTEXT_BUDGET,
+            config.AGENT_KEEP_ROUNDS,
+        )
+
+    def tearDown(self):
+        (
+            config.AGENT_TOOL_OUTPUT_TOKENS,
+            config.AGENT_CONTEXT_BUDGET,
+            config.AGENT_KEEP_ROUNDS,
+        ) = self._orig
+        self.tmp.cleanup()
+
+    def _run(self, n_tools, result):
+        sent = []
+        calls = [
+            json.dumps({"tool": "get_code", "args": {"path": f"src/f{i}.py"}})
+            for i in range(n_tools)
+        ]
+        responses = iter([*calls, json.dumps({"summary": "done"})])
+
+        def fake_chat(history, **kw):
+            sent.append([dict(m) for m in history])
+            return next(responses)
+
+        msgs = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "review the thing"},
+        ]
+        with patch("orchestrator.agent_loop.ollama_chat", side_effect=fake_chat), patch(
+            "orchestrator.agent_loop.execute_tool", return_value=result
+        ):
+            out = run_agent_loop(msgs, work_dir=self.work_dir)
+        assert out == {"summary": "done"}
+        return sent
+
+    def test_long_output_capped_keeps_refs(self):
+        from orchestrator.index import _encoding
+
+        config.AGENT_TOOL_OUTPUT_TOKENS = 200
+        config.AGENT_CONTEXT_BUDGET = 10**9
+        lines = [f"line {i} filler text here" for i in range(400)]
+        lines[200] = "see a/b.py:12 for the bug"
+        sent = self._run(1, "\n".join(lines))
+        tool_msg = sent[-1][-1]["content"]
+        assert len(_encoding().encode(tool_msg)) <= 200 + 20
+        assert "a/b.py:12" in tool_msg
+        assert "lines cut] ..." in tool_msg
+
+    def test_compacts_to_scratchpad(self):
+        config.AGENT_TOOL_OUTPUT_TOKENS = 2000
+        config.AGENT_KEEP_ROUNDS = 2
+        config.AGENT_CONTEXT_BUDGET = 150
+        sent = self._run(5, "result text " * 40)
+        last = sent[-1]
+        assert len(last) == 2 + 1 + 4
+        assert last[0]["role"] == "system"
+        assert last[1]["content"] == "review the thing"
+        pad = last[2]
+        assert pad["role"] == "user"
+        for h in ("## Goal", "## Files", "## Facts", "## Open"):
+            assert h in pad["content"]
+        assert "src/f0.py" in pad["content"] and "src/f2.py" in pad["content"]
+        assert "src/f3.py" not in pad["content"]
+        assert "src/f3.py" in last[3]["content"]
+
+    def test_under_budget_unchanged(self):
+        config.AGENT_CONTEXT_BUDGET = 10**9
+        sent = self._run(3, "short")
+        assert len(sent[-1]) == 2 + 6
+        assert not any("## Goal" in m["content"] for m in sent[-1])

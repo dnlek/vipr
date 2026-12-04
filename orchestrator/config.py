@@ -126,6 +126,12 @@ PLAN_LLM_PROVIDER: str = ""
 # Agentic tool-use loop (ReAct style) — opt-in
 AGENT_TOOLS_ENABLED: bool = True
 AGENT_MAX_ROUNDS: int = 32
+# Token budgets for the loop's history: cap per tool output; compact old rounds past the budget.
+AGENT_TOOL_OUTPUT_TOKENS: int = 2000
+AGENT_CONTEXT_BUDGET: int = 24000
+# Repo map appended once to the agent system message, cut to this many tokens.
+AGENT_REPO_MAP_TOKENS: int = 1500
+AGENT_KEEP_ROUNDS: int = 2
 # Stop ReAct loops that repeat the same tool+args (e.g. re-reading one file forever).
 AGENT_DUPLICATE_TOOL_STREAK_WARN: int = 3
 AGENT_DUPLICATE_TOOL_STREAK_ABORT: int = 8

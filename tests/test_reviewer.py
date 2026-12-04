@@ -238,3 +238,23 @@ def test_small_diff_single_chunk(monkeypatch):
     calls = _stub(monkeypatch)
     reviewer.run_all_reviews(_file_diff("f1.py", 50) + _file_diff("f2.py", 50), TASK, 1, {})
     assert len(calls) == 3
+
+
+def test_review_and_synthesize_pass_schema(monkeypatch):
+    seen = []
+
+    def fake_chat(messages, **kw):
+        seen.append(kw.get("schema"))
+        return '{"score": 9, "verdict": "approve", "action_items": []}'
+
+    monkeypatch.setattr(reviewer, "ollama_chat", fake_chat)
+    monkeypatch.setattr(reviewer, "doc_retrieve", lambda q: "")
+    monkeypatch.setattr(reviewer.config, "AGENT_TOOLS_ENABLED", False)
+    reviewer.run_review("d", TASK, PERSPECTIVES[0], 1, {})
+    assert seen == [reviewer.REVIEW_SCHEMA]
+
+    sj = {}
+    monkeypatch.setattr(reviewer, "ollama_chat_json", lambda m, **kw: sj.update(kw) or {})
+    reviewer.synthesize_reviews([{"perspective": "a", "verdict": "request_changes",
+                          "action_items": [{"problem": "p", "fix": "f"}]}])
+    assert sj["schema"] is reviewer.SYNTH_SCHEMA

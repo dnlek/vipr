@@ -13,17 +13,86 @@ after ``AGENT_DUPLICATE_TOOL_STREAK_ABORT`` the loop aborts with ``None``.
 """
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
 from . import config
 from . import progress as _progress
+from .index import _encoding
 from .llm import _log_thinking, extract_json, ollama_chat, preview_unparsed_response
 from .tools import execute_tool
 
 log = logging.getLogger(__name__)
 
-_MAX_TOOL_OUTPUT_CHARS = 8000
+_REF_RE = re.compile(r"[\w./-]+\.\w+:\d+")
+
+
+def _ntok(text: str) -> int:
+    return len(_encoding().encode(text))
+
+
+def _cut_tokens(text: str, n: int) -> str:
+    return _encoding().decode(_encoding().encode(text)[:n])
+
+
+def _cap_output(result: str, cap: int) -> str:
+    """Over *cap* tokens: head + tail + every `path:line` line from the cut middle."""
+    enc = _encoding()
+    toks = enc.encode(result)
+    if len(toks) <= cap:
+        return result
+    third = max(cap // 3, 1)
+    head = enc.decode(toks[:third])
+    tail = enc.decode(toks[-third:])
+    middle = result[len(head): len(result) - len(tail)]
+    mlines = middle.split("\n")
+    refs: list[str] = []
+    used = 0
+    for ln in mlines:
+        if _REF_RE.search(ln):
+            t = _ntok(ln) + 1
+            if used + t > third:
+                break
+            refs.append(ln)
+            used += t
+    out = head + f"\n... [{len(mlines)} lines cut] ...\n"
+    if refs:
+        out += "\n".join(refs) + "\n... \n"
+    return out + tail
+
+
+def _history_tokens(history: list[dict]) -> int:
+    return sum(_ntok(str(m.get("content", ""))) for m in history)
+
+
+def _scratchpad(goal: str, dropped: list[tuple[str, dict, str]], last_raw: str) -> str:
+    files: list[str] = []
+
+    def add(p: str) -> None:
+        if p not in files:
+            files.append(p)
+
+    facts = []
+    for name, args, res in dropped:
+        for k, v in args.items():
+            if isinstance(v, str) and ("path" in k or "file" in k):
+                add(v)
+        for m in _REF_RE.findall(res):
+            add(m.rsplit(":", 1)[0])
+        first = res.strip().replace("\n", " ")[:200]
+        facts.append(f"- {name}({json.dumps(args, sort_keys=True, default=str)}) → {first}")
+    parsed = extract_json(last_raw) if last_raw else None
+    open_q = ""
+    if isinstance(parsed, dict) and "question" in parsed:
+        open_q = str(parsed["question"])
+    return (
+        "[orchestrator] Earlier tool rounds were compacted.\n"
+        f"## Goal\n{_cut_tokens(goal, 300)}\n"
+        f"## Files\n{chr(10).join('- ' + f for f in files)}\n"
+        f"## Facts\n{chr(10).join(facts)}\n"
+        f"## Open\n{open_q}"
+    )
 
 
 def _tool_fingerprint(tool_name: str, tool_args: dict) -> str:
@@ -41,6 +110,7 @@ def run_agent_loop(
     tag: str = "agent",
     max_tokens: int = 8192,
     role: str | None = None,
+    repo_map: str | None = None,
 ) -> Any:
     """
     Run a tool-use loop over messages until the LLM produces final output or
@@ -51,15 +121,48 @@ def run_agent_loop(
     """
     effective_max = max_rounds if max_rounds is not None else config.AGENT_MAX_ROUNDS
     history = list(messages)
+    if repo_map and history and history[0].get("role") == "system":
+        history[0] = {
+            **history[0],
+            "content": history[0]["content"] + "\n\nRepo map:\n" + repo_map,
+        }
+    else:
+        repo_map = None  # not injected: let keyword-less repo_map calls run
     warn_streak = int(getattr(config, "AGENT_DUPLICATE_TOOL_STREAK_WARN", 3) or 3)
     abort_streak = int(getattr(config, "AGENT_DUPLICATE_TOOL_STREAK_ABORT", 8) or 8)
     if abort_streak <= warn_streak:
         abort_streak = warn_streak + 3
     dup_streak = 0
     last_fp: str | None = None
+    base = len(history)
+    meta: dict[int, tuple[str, dict, str]] = {}  # id(assistant msg) → (tool, args, result)
+    dropped: list[tuple[str, dict, str]] = []
+    pad_idx: int | None = None
 
     for round_num in range(1, effective_max + 1):
         log.info("  [%s] agent round %d/%d", tag, round_num, effective_max)
+        toks = _history_tokens(history)
+        log.info("  [%s] history tokens %d", tag, toks)
+        keep = int(config.AGENT_KEEP_ROUNDS)
+        if toks > config.AGENT_CONTEXT_BUDGET:
+            rounds = [i for i in range(base, len(history)) if id(history[i]) in meta]
+            drop = rounds[: max(len(rounds) - keep, 0)]
+            if drop:
+                gone = set(drop) | {i + 1 for i in drop}
+                dropped.extend(meta[id(history[i])] for i in drop)
+                goal = next((m["content"] for m in history if m.get("role") != "system"), "")
+                last_raw = next(
+                    (m["content"] for m in reversed(history) if m.get("role") == "assistant"), ""
+                )
+                pad = {"role": "user", "content": _scratchpad(str(goal), dropped, last_raw)}
+                old_pad = pad_idx
+                history = [m for i, m in enumerate(history) if i not in gone and i != old_pad]
+                history.insert(base, pad)
+                pad_idx = base
+                log.info(
+                    "  [%s] compacted %d rounds → scratchpad (%d tokens left)",
+                    tag, len(drop), _history_tokens(history),
+                )
         raw = ollama_chat(
             history,
             temperature=0.1,
@@ -158,15 +261,17 @@ def run_agent_loop(
                     "Do not repeat this exact call. Use other tools, different paths/args, or "
                     "respond with the final JSON for this phase only."
                 )
+            elif tool_name == "repo_map" and repo_map and not tool_args.get("keyword"):
+                result = "[orchestrator] repo map already in system message"
             else:
                 result = execute_tool(tool_name, tool_args, work_dir, branch, task_id)
             log.info("Tool call: %s(%s)", tool_name, json.dumps(tool_args))
             log.info("Tool result: %s", result[:200])
-            if len(result) > _MAX_TOOL_OUTPUT_CHARS:
-                half = _MAX_TOOL_OUTPUT_CHARS // 2
-                result = result[:half] + "\n... [truncated] ...\n" + result[-half:]
+            result = _cap_output(result, int(config.AGENT_TOOL_OUTPUT_TOKENS))
 
-            history.append({"role": "assistant", "content": raw})
+            amsg = {"role": "assistant", "content": raw}
+            meta[id(amsg)] = (tool_name, tool_args, result)
+            history.append(amsg)
             history.append({
                 "role": "user",
                 "content": f"Tool result [{tool_name}]:\n{result}",
