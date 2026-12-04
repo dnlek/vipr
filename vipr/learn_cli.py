@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import subprocess
@@ -11,7 +12,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from orchestrator.harness import knowledge
+from orchestrator.harness import knowledge, learn
 
 BY = "cli"
 PENDING = ("candidate", "trial")
@@ -28,6 +29,24 @@ def _embedder():
         return default_embedder()
     except Exception:
         return None  # edit() drops the stale vector; retrieval falls back to BM25
+
+
+def _model(prompt: str) -> str:
+    from orchestrator.llm import ollama_chat
+
+    return ollama_chat([{"role": "user", "content": prompt}], role="learn", max_tokens=200)
+
+
+def _distill(db: str | None) -> int:
+    emb = _embedder()
+    if emb is None:
+        print("no embedder available; cannot distill lessons", file=sys.stderr)
+        return 1
+    ids = learn.distill(db, _model, emb)
+    with contextlib.suppress(Exception):  # expiry never breaks the command
+        learn.expire(db)
+    print(f"{len(ids)} new rule candidate(s)")
+    return 0
 
 
 def pending(kind: str | None = None, db: str | None = None) -> list[dict[str, Any]]:
@@ -80,7 +99,7 @@ def _review(db: str | None, kind: str | None) -> int:
         while True:
             c = input("[a]pprove [r]eject [e]dit [s]kip [q]uit> ").strip().lower()[:1]
             if c == "a":
-                knowledge.set_status(r["id"], "trial", BY, db)
+                learn.approve(r["id"], BY, db)
             elif c == "r":
                 knowledge.set_status(r["id"], "retired", BY, db)
             elif c == "e":
@@ -89,7 +108,7 @@ def _review(db: str | None, kind: str | None) -> int:
                     print("edit cancelled")
                     continue
                 knowledge.edit(r["id"], new, _embedder(), BY, db)
-                knowledge.set_status(r["id"], "trial", BY, db)
+                learn.approve(r["id"], BY, db)
             elif c == "q":
                 return 0
             elif c != "s":
@@ -100,7 +119,8 @@ def _review(db: str | None, kind: str | None) -> int:
 
 def main_learn(args: list[str]) -> int:
     p = argparse.ArgumentParser(prog="vipr learn")
-    sub = p.add_subparsers(dest="cmd", required=True)
+    p.add_argument("--db")
+    sub = p.add_subparsers(dest="cmd")
     pe = sub.add_parser("pending")
     pe.add_argument("--kind")
     pe.add_argument("--json", action="store_true")
@@ -116,7 +136,12 @@ def main_learn(args: list[str]) -> int:
     for s in sub.choices.values():
         s.add_argument("--db")
     ns = p.parse_args(args)
+    if ns.cmd is None:
+        return _distill(ns.db)
 
+    if ns.cmd in ("pending", "review"):
+        with contextlib.suppress(Exception):  # expiry never breaks the command
+            learn.expire(ns.db)
     if ns.cmd == "pending":
         rows = pending(ns.kind, ns.db)
         if ns.json:
@@ -130,12 +155,12 @@ def main_learn(args: list[str]) -> int:
         print(f"no such item: {ns.id}", file=sys.stderr)
         return 1
     if ns.cmd == "approve":
-        knowledge.set_status(ns.id, "trial", BY, ns.db)
+        learn.approve(ns.id, BY, ns.db)
     elif ns.cmd == "reject":
         knowledge.set_status(ns.id, "retired", BY, ns.db)
     else:
         text = ns.text if ns.text is not None else Path(ns.file).read_text().strip()
         knowledge.edit(ns.id, text, _embedder(), BY, ns.db)
-        knowledge.set_status(ns.id, "trial", BY, ns.db)
+        learn.approve(ns.id, BY, ns.db)
     print(f"{ns.cmd} {ns.id}")
     return 0

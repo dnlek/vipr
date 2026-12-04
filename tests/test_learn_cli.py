@@ -78,3 +78,25 @@ def test_knowledge_retire_and_scope(db, tmp_path, monkeypatch):
 def _all(path):
     c = knowledge._conn(path)
     return [{"scope": r[0]} for r in c.execute("SELECT scope FROM knowledge")]
+
+
+def test_bare_learn_distills_and_approve_retires_replaced(db, monkeypatch):
+    path, _ = db
+    from orchestrator.harness import store
+
+    c = store._connect(store.resolve_path(path))
+    with c:
+        for i in range(3):
+            c.execute(
+                "INSERT INTO lessons(kind, problems, ts, scope, task_id) VALUES(?,?,?,?,?)",
+                ("z", '["p"]', 0.0, None, f"t{i}"),
+            )
+    monkeypatch.setattr(learn_cli, "_model", lambda prompt: "Do the thing.")
+    assert learn_cli.main_learn(["--db", path]) == 0
+    new = [r for r in knowledge.ls("z", path) if r["type"] == "rule"]
+    assert len(new) == 1 and new[0]["status"] == "candidate"
+    knowledge.add("z", "rule", ["x"], None, None, path)  # unrelated, untouched
+    old = knowledge.add("k", "rule", ["old"], None, emb, path, status="active")[0]
+    mid = knowledge.add("k", "rule", ["new"], f"replaces:{old};lessons:1", emb, path)[0]
+    assert run(["approve", mid], path) == 0
+    assert knowledge.get(old, path)["status"] == "retired"
