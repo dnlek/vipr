@@ -28,6 +28,7 @@ NO_IO_MODULES = {
     "knowledge.py",
     "router.py",
     "learn.py",
+    "notify.py",
 }
 IO_BUILTINS = {"input", "print"}
 
