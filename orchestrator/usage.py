@@ -19,6 +19,8 @@ class UsageEvent:
     cost_usd: float | None
     duration_ms: int
     outcome: str  # "ok" | "error"
+    served_by: str = ""  # upstream provider behind `provider` (OpenRouter routing)
+    reasoning_tokens: int = 0
 
 
 _lock = threading.Lock()

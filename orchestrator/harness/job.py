@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Any
+
+from orchestrator.harness import store
 
 OPS = ("chat", "vision", "embed", "estimate", "outcome")
 DEFAULT_PROVIDER = "openrouter"
@@ -33,6 +36,8 @@ class Job:
     knowledge: dict[str, int] | None = None  # {k, max_tokens}
     learn: bool = True
     arm: str | None = None
+    ok: bool | None = None  # outcome: did the caller accept the output
+    problems: list[Any] = field(default_factory=list)  # outcome: why not
 
 
 @dataclass
@@ -59,7 +64,7 @@ def parse_job(d: Any) -> Job:
     for key in ("kind", "task_id"):
         if not d.get(key):
             raise JobError(f"missing field: {key}")
-    if d["op"] == "chat":
+    if d["op"] in ("chat", "vision"):
         if not d.get("prompt"):
             raise JobError("missing field: prompt")
         if not d.get("choices"):
@@ -71,47 +76,106 @@ def parse_job(d: Any) -> Job:
         raise JobError(str(e)) from e
 
 
-def run_job(job: Job) -> Result:
-    if job.op != "chat":
-        err = {"code": "unsupported_op", "message": f"op {job.op!r} not supported yet"}
-        return Result(ok=False, error=err)
+def _bad(msg: str) -> Result:
+    return Result(ok=False, error={"code": "bad_job", "message": msg})
+
+
+def run_job(job: Job, db: str | None = None) -> Result:
+    """Run one job; every call is logged to the store at `db` (see store.resolve_path)."""
+    if job.op == "outcome":
+        store.record_outcome(db, job.task_id, job.attempt, bool(job.ok), job.problems)
+        return Result(ok=True)
+    if job.op == "vision" and not job.image:
+        return _bad("missing field: image")
+    if job.op == "embed" and not job.texts:
+        return _bad("missing field: texts")
+
+    from orchestrator.harness import prices
+
+    knowledge = ""  # hook: knowledge block lands with #194 g
+    if job.op == "estimate":
+        models = [c.get("model", "") for c in job.choices]
+        per_choice = [
+            {"model": m, "estimate_usd": prices.estimate(job, m, db, knowledge)} for m in models
+        ]
+        first = per_choice[0]["estimate_usd"] if per_choice else None
+        return Result(ok=True, calls=per_choice, estimate_usd=first)
+    est = None
+    if job.op in ("chat", "vision") and job.choices:
+        est = prices.estimate(job, job.choices[0]["model"], db, knowledge)
+        if job.budget_usd is not None and est is not None and est > job.budget_usd:
+            msg = f"estimate ${est:.6f} exceeds budget ${job.budget_usd:.6f}"
+            return Result(ok=False, estimate_usd=est, error={"code": "over_budget", "message": msg})
 
     from orchestrator import config, usage
+    from orchestrator.harness.choices import run_choices
     from orchestrator.llm import ollama_chat
+    from orchestrator.providers import openrouter
 
-    choice = job.choices[0]
-    provider = choice.get("provider") or DEFAULT_PROVIDER
-    messages = ([{"role": "system", "content": job.system}] if job.system else []) + [
-        {"role": "user", "content": job.prompt}
-    ]
+    choice = job.choices[0] if job.choices else {}
     calls: list[dict[str, Any]] = []
 
-    def sink(ev: usage.UsageEvent) -> None:
-        calls.append(
-            {
-                "model": ev.model,
-                "provider": ev.provider,
-                "tokens_in": ev.prompt_tokens,
-                "tokens_out": ev.completion_tokens,
-                "cached": ev.cached_tokens,
-                "reasoning": 0,  # shortcut: providers report no reasoning tokens yet
-                "cost_usd": ev.cost_usd,
-                "ms": ev.duration_ms,
-                "outcome": ev.outcome,
-            }
-        )
+    route: dict[str, Any] = {}
+    if job.max_price:
+        route["max_price"] = job.max_price
+    if job.ignore:
+        route["ignore"] = job.ignore
+    user: dict[str, Any] = {"role": "user", "content": job.prompt}
+    if job.op == "vision":
+        user["images"] = [f"data:{job.mime or 'image/png'};base64,{job.image}"]
+    messages = ([{"role": "system", "content": job.system}] if job.system else []) + [user]
 
     # shortcut: swaps process-wide provider, not thread-safe; upgrade for concurrent jobs
-    prev = config.LLM_PROVIDER
-    config.LLM_PROVIDER = provider
-    usage.set_sink(sink)
-    try:
-        text = ollama_chat(
-            messages, max_tokens=job.max_tokens, model=choice["model"], tag="harness"
+    def call(ch: dict[str, str]) -> str:
+        config.LLM_PROVIDER = ch.get("provider") or DEFAULT_PROVIDER
+        return ollama_chat(
+            messages,
+            max_tokens=job.max_tokens,
+            model=ch["model"],
+            tag="harness",
+            route=route or None,
         )
-    except Exception as e:
-        return Result(ok=False, calls=calls, error={"code": "provider_error", "message": str(e)})
+
+    prev = config.LLM_PROVIDER
+    res: Result | None = None
+    try:
+        if job.op == "embed":
+            # shortcut: embed uses the first choice only, no fallback; upgrade when callers need it
+            config.LLM_PROVIDER = choice.get("provider") or DEFAULT_PROVIDER
+            usage.set_sink(
+                lambda ev: calls.append(
+                    {
+                        "model": ev.model,
+                        "provider": ev.served_by or ev.provider,
+                        "tokens_in": ev.prompt_tokens,
+                        "cost_usd": ev.cost_usd,
+                        "ms": ev.duration_ms,
+                        "outcome": ev.outcome,
+                    }
+                )
+            )
+            try:
+                vector = openrouter.embed(job.texts, model=choice.get("model") or None)
+                res = Result(ok=True, vector=vector, calls=calls)
+            except Exception as e:
+                res = Result(ok=False, calls=calls, error=_perr(e))
+            finally:
+                usage.set_sink(None)
+        else:
+            res = run_choices(job, call)
     finally:
-        usage.set_sink(None)
         config.LLM_PROVIDER = prev
-    return Result(ok=True, text=text, calls=calls)
+        per_model = {job.choices[0]["model"]: est} if job.choices else {}
+        for c in res.calls if res else calls:
+            m = c.get("model")
+            if job.op in ("chat", "vision") and m and m not in per_model:
+                per_model[m] = prices.estimate(job, m, db, knowledge)
+            c["estimate_usd"] = per_model.get(m, est)
+        if res:
+            store.record_calls(db, job, uuid.uuid4().hex, res.calls)
+    res.estimate_usd = est
+    return res
+
+
+def _perr(e: Exception) -> dict[str, str]:
+    return {"code": "provider_error", "message": str(e)}

@@ -97,16 +97,49 @@ def main_tool(argv: list[str]) -> None:
     print(out.rstrip("\n"))
 
 
-def main_complete() -> None:
+def main_complete(args: list[str] | None = None) -> None:
     """Read one JSON job on stdin, print one JSON result line (bad job: ok=false, exit 0)."""
     from orchestrator.harness.job import JobError, parse_job, run_job
 
+    args = args or []
+    db = None
+    if "--db" in args:  # shortcut: bare `--db PATH` scan, no argparse; upgrade with more flags
+        i = args.index("--db")
+        db = args[i + 1] if i + 1 < len(args) else None
     try:
-        result = run_job(parse_job(json.loads(sys.stdin.read())))
+        result = run_job(parse_job(json.loads(sys.stdin.read())), db=db)
         out = result.to_dict()
     except (JobError, ValueError) as e:  # JSONDecodeError is a ValueError
         out = {"ok": False, "error": {"code": "bad_job", "message": str(e)}}
     print(json.dumps(out))
+
+
+def main_stats(args: list[str]) -> None:
+    import argparse
+
+    from orchestrator.harness.stats import stats
+
+    p = argparse.ArgumentParser(prog="vipr stats")
+    p.add_argument("--days", type=float, default=30)
+    p.add_argument("--by", choices=["model", "arm"], default="model")
+    p.add_argument("--db")
+    p.add_argument("--json", action="store_true")
+    ns = p.parse_args(args)
+    rows = stats(ns.db, ns.days, ns.by)
+    if ns.json:
+        print(json.dumps(rows))
+        return
+
+    def fmt(v: object) -> str:
+        if v is None:
+            return "-"
+        return f"{v:.4g}" if isinstance(v, float) else str(v)
+
+    head = list(rows[0]) if rows else ["kind", ns.by]
+    table = [head] + [[fmt(v) for v in r.values()] for r in rows]
+    widths = [max(len(row[i]) for row in table) for i in range(len(table[0]))]
+    for row in table:
+        print("  ".join(c.ljust(w) for c, w in zip(row, widths, strict=True)).rstrip())
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -122,7 +155,11 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(pilot_main(argv_list[1:]))
 
     if argv_list and argv_list[0] == "complete":
-        main_complete()
+        main_complete(argv_list[1:])
+        return
+
+    if argv_list and argv_list[0] == "stats":
+        main_stats(argv_list[1:])
         return
 
     if argv_list and argv_list[0] == "init":
@@ -130,7 +167,7 @@ def main(argv: list[str] | None = None) -> None:
 
         sys.exit(init_main(argv_list[1:]))
 
-    sys.exit("usage: vipr {init [--yes] [--force],complete,pilot,tool} ...")
+    sys.exit("usage: vipr {init [--yes] [--force],complete,pilot,stats,tool} ...")
 
 
 if __name__ == "__main__":

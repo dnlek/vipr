@@ -53,6 +53,7 @@ def ollama_chat(
     tag: str = "",
     think: bool | None = False,
     role: str | None = None,
+    route: dict | None = None,
 ) -> str:
     """
     Run a chat completion on the configured LLM provider (not only Ollama).
@@ -80,12 +81,14 @@ def ollama_chat(
 
     def _call() -> None:
         try:
+            extra = {"route": route} if route else {}
             result_holder[0] = mod.chat(
                 messages,
                 temperature=temperature,
                 max_tokens=max_tokens,
                 model=effective_model,
                 think=think,
+                **extra,
             )
         except BaseException as exc:
             exc_holder[0] = exc
@@ -107,6 +110,8 @@ def ollama_chat(
                 cost_usd=getattr(cr, "cost_usd", None),
                 duration_ms=int((time.monotonic() - t0) * 1000),
                 outcome=outcome,
+                served_by=getattr(cr, "provider", "") or "",
+                reasoning_tokens=getattr(cr, "reasoning_tokens", 0) or 0,
             )
         )
 

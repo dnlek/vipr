@@ -14,6 +14,8 @@ class ChatResult:
     completion_tokens: int = 0
     cost_usd: float | None = None
     cached_tokens: int = 0
+    provider: str = ""  # upstream that served the call (OpenRouter)
+    reasoning_tokens: int = 0
 
 
 def split_data_uri(uri: str) -> tuple[str, str]:

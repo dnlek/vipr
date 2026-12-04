@@ -78,9 +78,70 @@ def test_run_job_provider_error(monkeypatch):
     assert res.calls[0]["outcome"] == "error"
 
 
-def test_run_job_unsupported_op():
+def test_run_job_chat_fills_reasoning_served_by_and_route(monkeypatch):
+    seen = {}
+
+    def chat(messages, *, temperature, max_tokens, model, think, route=None):
+        seen["route"] = route
+        return types.SimpleNamespace(
+            text="hi", prompt_tokens=1, completion_tokens=2, provider="DeepInfra",
+            reasoning_tokens=9, cost_usd=0.1, cached_tokens=0,
+        )  # fmt: skip
+
+    mod = types.SimpleNamespace(chat=chat, __name__="stub")
+    monkeypatch.setattr("orchestrator.llm.resolve_provider_module", lambda p=None: mod)
+    price = {"prompt": 1, "completion": 2}
+    res = run_job(parse_job({**BASE, "max_price": price, "ignore": ["X"]}))
+    (c,) = res.calls
+    assert (c["provider"], c["reasoning"]) == ("DeepInfra", 9)
+    assert seen["route"] == {"max_price": price, "ignore": ["X"]}
+
+
+def test_run_job_vision_sends_image_part(monkeypatch):
+    seen = {}
+
+    def chat(messages, *, temperature, max_tokens, model, think):
+        seen["messages"] = messages
+        return types.SimpleNamespace(text="a cat", prompt_tokens=0, completion_tokens=0)
+
+    mod = types.SimpleNamespace(chat=chat, __name__="stub")
+    monkeypatch.setattr("orchestrator.llm.resolve_provider_module", lambda p=None: mod)
+    d = {**BASE, "op": "vision", "image": "AAA", "mime": "image/jpeg"}
+    res = run_job(parse_job(d))
+    assert res.ok and res.text == "a cat"
+    assert seen["messages"][-1]["images"] == ["data:image/jpeg;base64,AAA"]
+
+
+def test_run_job_vision_needs_image():
+    res = run_job(parse_job({**BASE, "op": "vision"}))
+    assert not res.ok and res.error["code"] == "bad_job"
+
+
+def test_run_job_embed_returns_vector_and_logs_call(monkeypatch, tmp_path):
+    from orchestrator import usage
+
+    def embed(texts, *, model):
+        usage.emit(
+            usage.UsageEvent("openrouter", model, None, "embed", 4, 0, 0, 0.002, 5, "ok")
+        )
+        return [[1.0, 2.0] for _ in texts]
+
+    monkeypatch.setattr("orchestrator.providers.openrouter.embed", embed)
+    db = str(tmp_path / "h.db")
+    d = {**BASE, "op": "embed", "texts": ["a", "b"], "choices": [{"model": "m/e"}]}
+    res = run_job(parse_job(d), db)
+    assert res.ok and res.vector == [[1.0, 2.0], [1.0, 2.0]]
+    (c,) = res.calls
+    assert (c["model"], c["cost_usd"]) == ("m/e", 0.002)
+    import sqlite3
+
+    rows = sqlite3.connect(db).execute("select model, cost_usd from calls").fetchall()
+    assert rows == [("m/e", 0.002)]
+
+
+def test_run_job_embed_needs_texts():
     res = run_job(parse_job({**BASE, "op": "embed"}))
-    assert not res.ok and res.error["code"] == "unsupported_op"
+    assert not res.ok and res.error["code"] == "bad_job"
 
 
 def test_complete_cli(monkeypatch, capsys):

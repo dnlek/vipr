@@ -21,6 +21,10 @@ NO_IO_MODULES = {
     "fixes.py",
     "pr_resume.py",
     "job.py",
+    "choices.py",
+    "store.py",
+    "prices.py",
+    "stats.py",
 }
 IO_BUILTINS = {"input", "print"}
 
