@@ -20,6 +20,26 @@ Rules:
 """
 
 
+PLAN_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "perspectives": {"type": "array", "items": {"type": "string"}},
+        "priority_files": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "change_type": {"type": "string"},
+                },
+                "required": ["path"],
+            },
+        },
+        "focus_notes": {"type": "string"},
+    },
+    "required": ["perspectives"],
+}
+
 CHANGE_TYPE_ADDENDA = {
     "migration": "Migration files: check reversibility (down path), table locks, and indexes.",
     "config": "Config files: check for leaked secrets and unsafe defaults.",
@@ -73,6 +93,7 @@ def plan_reviews(diff: str, task: dict, repo_map: str, cfg: dict) -> dict:
             max_tokens=1024,
             tag="review-plan",
             role="review_planner",
+            schema=PLAN_SCHEMA,
         )
         if not isinstance(res, dict):
             return _all("non-dict response")

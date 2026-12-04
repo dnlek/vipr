@@ -61,3 +61,16 @@ def test_dict_priority_files_kept():
     f = {"path": "a.sql", "change_type": "migration"}
     plan = {"perspectives": ["qa"], "priority_files": [f, 3], "focus_notes": ""}
     assert _run(lambda *a, **k: plan)["priority_files"] == [f]
+
+
+def test_planner_passes_schema():
+    from orchestrator.review_planner import PLAN_SCHEMA
+
+    seen = {}
+
+    def stub(*a, **k):
+        seen.update(k)
+        return {"perspectives": ["qa"]}
+
+    _run(stub)
+    assert seen["schema"] is PLAN_SCHEMA

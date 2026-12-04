@@ -14,6 +14,7 @@ from .base import ChatResult, split_data_uri
 log = logging.getLogger(__name__)
 
 EMBED_BATCH = 32
+SUPPORTS_SCHEMA = True  # chat() accepts format= (JSON Schema) for constrained output
 
 
 def embed(texts: list[str], *, model: str) -> list[list[float]]:
@@ -70,6 +71,7 @@ def chat(
     max_tokens: int,
     model: str | None,
     think: bool | None = None,
+    format: dict | None = None,
 ) -> ChatResult:
     effective_model = model or config.MODEL
     payload: dict[str, Any] = {
@@ -84,6 +86,8 @@ def chat(
     }
     if think is not None:
         payload["think"] = think
+    if format is not None:
+        payload["format"] = format
     resp = requests.post(
         f"{config.OLLAMA_URL}/api/chat",
         json=payload,

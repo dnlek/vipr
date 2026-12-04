@@ -54,6 +54,7 @@ def ollama_chat(
     think: bool | None = False,
     role: str | None = None,
     route: dict | None = None,
+    schema: dict | None = None,
 ) -> str:
     """
     Run a chat completion on the configured LLM provider (not only Ollama).
@@ -82,6 +83,8 @@ def ollama_chat(
     def _call() -> None:
         try:
             extra = {"route": route} if route else {}
+            if schema is not None and getattr(mod, "SUPPORTS_SCHEMA", False):
+                extra["format"] = schema
             result_holder[0] = mod.chat(
                 messages,
                 temperature=temperature,
@@ -158,6 +161,7 @@ def ollama_chat_json(
     tag: str = "llm",
     model: str | None = None,
     role: str | None = None,
+    schema: dict | None = None,
 ) -> Any:
     raw = ollama_chat(
         messages,
@@ -167,6 +171,7 @@ def ollama_chat_json(
         tag=tag,
         think=False,
         role=role,
+        schema=schema,
     )
     _log_thinking(raw, tag)
     result = extract_json(raw)
@@ -187,6 +192,7 @@ def ollama_chat_json(
         tag=tag,
         think=False,
         role=role,
+        schema=schema,
     )
     _log_thinking(raw2, tag)
     result2 = extract_json(raw2)
