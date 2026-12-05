@@ -28,7 +28,7 @@ from .todo import parse as parse_todo
 from .upkeep import reorder, tidy
 from .view import board, hubline, lanes, ui
 
-USAGE = """Usage: vipr pilot [hub|loop|init|status|tasks|state|ui|migrate|chat|hubline|board|starved] [options] [project-dir]   (dir defaults to CWD)
+USAGE = """Usage: vipr pilot [hub|loop|init|status|tasks|state|ui|migrate|chat|hubline|board|starved|banner] [options] [project-dir]   (dir defaults to CWD)
        vipr pilot sense <name>|reorder|tidy|gitscan [project-dir]   one-shot helpers (print what the loop would log)
        vipr pilot sched|stack|ci-init [--force]|deliver <id> [project-dir]   picker, stacks, CI workflow, commit packet
 
@@ -36,6 +36,7 @@ USAGE = """Usage: vipr pilot [hub|loop|init|status|tasks|state|ui|migrate|chat|h
   status                print open steps, gates, usage
   tasks [--watch]       pipeline view: slots, queue, blocked, gates (no LLM, instant); --watch redraws every 2s
   state                 print raw pipeline state JSON
+  banner                SessionStart hook output: {"systemMessage": banner} (hub/chat pass it via --settings)
   hubline               one-line hub statusline (+ lanes, hint)
   board                 write .autopilot/board.html (Artifact board), print its path
   starved               candidates for /approve when no step is runnable: <id>|<name>|<kind>|unlocks N
@@ -68,7 +69,7 @@ _VALUED = {
     "--week-cap": ("week_cap", float), "--idle-sleep": ("idle_sleep", int), "--limit-sleep": ("limit_sleep", int),
     "--model": ("model", str), "--budget": ("budget", float),
 }  # fmt: skip
-_SUBS = {"init", "status", "tasks", "state", "ui", "migrate", "chat", "hub", "hubline", "board", "starved"}
+_SUBS = {"init", "status", "tasks", "state", "ui", "migrate", "chat", "hub", "hubline", "board", "starved", "banner"}
 _LIMIT_RE = re.compile(r"usage limit|rate limit|limit reached|overloaded", re.I)
 
 
@@ -162,7 +163,9 @@ def _session(cfg: Config, prompt: str | None = None) -> None:
     a = cfg.root / ".autopilot"
     done = a / "session.done"
     done.unlink(missing_ok=True)
-    cmd = claude_cmd(cfg, *([prompt] if prompt else []))
+    from .hub import banner_settings
+
+    cmd = claude_cmd(cfg, "--settings", banner_settings(), *([prompt] if prompt else []))
     tty = Path("/dev/tty")
     p = subprocess.Popen(cmd, cwd=cfg.root, stdin=tty.open() if tty.exists() else None)
     stop = threading.Event()
@@ -463,7 +466,12 @@ def main(argv: list[str], *, harness: Harness | None = None, sleep: Callable[[fl
         return 0
     if not cfg.root.is_dir():
         return 1
-    if sub in ("hub", "chat", "loop"):
+    if sub == "banner":
+        from .banner import banner
+
+        print(json.dumps({"systemMessage": banner(color=False)}, ensure_ascii=False))
+        return 0
+    if sub == "loop":
         from .banner import show
 
         show()

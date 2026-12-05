@@ -23,6 +23,12 @@ LOOP_POLL = 5.0  # seconds between loop-child liveness checks
 HUB_PROMPT ="Load the Monitor tool (ToolSearch select:Monitor) and arm it on: tail -n0 -F .autopilot/events.log (timeout_ms 1800000; re-arm whenever it expires). Then say 'hub ready' with the open-step count (grep -c '\\[ \\]' todo.md)."
 
 
+def banner_settings(extra: dict | None = None) -> str:
+    """--settings JSON: SessionStart hook that shows the banner inside the TUI (systemMessage), plus extra keys."""
+    hook = {"SessionStart": [{"hooks": [{"type": "command", "command": "vipr pilot banner"}]}]}
+    return json.dumps({**(extra or {}), "hooks": hook}, separators=(",", ":"))
+
+
 def _tty():
     p = Path("/dev/tty")
     try:
@@ -90,7 +96,7 @@ def hub(
             with (a / "events.log").open("a") as f:
                 f.write(f"{time.strftime('%H:%M')} hub: pipeline view {url}\n")
         say(f"hub: ticks run in background (tail -f .autopilot/live.log); events appear in the session ({rc_name(cfg)})")
-        settings = json.dumps({"statusLine": {"type": "command", "command": "vipr pilot hubline", "refreshInterval": 2}}, separators=(",", ":"))
+        settings = banner_settings({"statusLine": {"type": "command", "command": "vipr pilot hubline", "refreshInterval": 2}})
         cenv = {**os.environ, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": os.environ.get("HUB_COMPACT_PCT", "30")}
         cmd = claude_cmd(cfg, "--model", os.environ.get("HUB_MODEL", "sonnet"), "--settings", settings, "--append-system-prompt", HUB_RULES, HUB_PROMPT)
         tty = _tty()

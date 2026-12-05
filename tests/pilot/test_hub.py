@@ -45,7 +45,9 @@ def test_hub_passes_rules_settings_and_resets_events(repo, tmp_path, monkeypatch
     assert got["argv"][:3] == ["--remote-control", f"autopilot-{repo.name}", "--continue"]
     assert got["argv"][3:5] == ["--model", "sonnet"]
     assert got["argv"][5] == "--settings"
-    assert json.loads(got["argv"][6]) == {"statusLine": {"type": "command", "command": "vipr pilot hubline", "refreshInterval": 2}}
+    settings = json.loads(got["argv"][6])
+    assert settings["statusLine"] == {"type": "command", "command": "vipr pilot hubline", "refreshInterval": 2}
+    assert settings["hooks"]["SessionStart"] == [{"hooks": [{"type": "command", "command": "vipr pilot banner"}]}]
     assert got["argv"][7:9] == ["--append-system-prompt", hubmod.HUB_RULES]
     assert got["argv"][9].startswith("Load the Monitor tool") and got["argv"][9].endswith("todo.md).")
     assert got["compact"] == "30"

@@ -242,3 +242,11 @@ def test_banner_only_on_tty(capsys):
     show(io.StringIO())  # not a tty: silent
     assert capsys.readouterr().out == ""
     assert "◆" in banner(color=False) and "\x1b[" not in banner(color=False)
+
+
+def test_banner_subcommand_is_session_start_hook_json(repo, capsys):
+    from vipr.pilot import cli
+
+    assert cli.main(["banner", str(repo)]) == 0
+    msg = json.loads(capsys.readouterr().out)["systemMessage"]
+    assert "◆" in msg and "\x1b[" not in msg
