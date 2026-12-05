@@ -129,8 +129,8 @@ def _alive(a: Path) -> bool:
 
 def hubline(root: Path, now: int, *, st: dict | None = None, alive: bool | None = None) -> str:
     """One-line statusline for the hub (+ lanes and hint lines).
-    Precedence: STOP file > slots non-empty (working, even with no tick loop) > tick alive + open steps (tick running)
-    > tick alive, 0 open (idle) > no tick loop (stopped; test-mandated, so idle is only reachable with a live tick)."""
+    Precedence: STOP file > slots non-empty (working, even with no tick loop) > loop alive + tick process or picked steps
+    (tick running) > loop alive + queue (between ticks) > loop alive, nothing runnable (idle) > no tick loop (stopped; test-mandated, so idle is only reachable with a live tick)."""
     a = root / ".autopilot"
     a.mkdir(exist_ok=True)
     if (a / "STOP").exists():
@@ -198,9 +198,11 @@ def hubline(root: Path, now: int, *, st: dict | None = None, alive: bool | None 
         d = (run[0].get("desc") or "")[:30]
         return _paint("y", f"{sp} working · {len(run)} agents · {d}{el} · {u}{x}") + lanes_() + hint()
     if alive if alive is not None else _alive(a):
-        if queue or picked:
+        if picked or (queue and st.get("tick")):
             la = (tick.get("last") or "")[:40]
             return _paint("y", f"{sp} tick running{el}{' · ' + la if la else ''} · {u}") + lanes_() + hint()
+        if queue:  # loop alive between ticks (sleeping until WAKE or its idle timer)
+            return _paint("g", f"● between ticks · next: {queue[0]['id']} · {u}") + lanes_() + hint()
         # top blocked reason (most common why; last of equals, like jq max_by) + fix; last tick denial from why-idle
         r, best = "", 0
         for w in sorted({b["why"] for b in blocked}):

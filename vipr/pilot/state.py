@@ -25,18 +25,21 @@ _APPROVAL = re.compile(
 )
 
 
+def _is_tick(argv: list[str]) -> bool:
+    """A claude process running a tick prompt; a shell quoting one in its command is not."""
+    return Path(argv[0]).name == "claude" and bool(_TICK.search(" ".join(argv).strip()))
+
+
 def _tick_pid() -> int | None:
     """Lowest pid whose command line matches a claude tick (pgrep -f ... | head -1)."""
     me = os.getpid()
     found = []
     for p in Path("/proc").glob("[0-9]*"):
         try:
-            cmd = (
-                (p / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace").strip()
-            )
+            argv = (p / "cmdline").read_bytes().decode("utf-8", "replace").split("\0")
         except OSError:
             continue
-        if int(p.name) != me and _TICK.search(cmd):
+        if int(p.name) != me and _is_tick(argv):
             found.append(int(p.name))
     return min(found) if found else None
 

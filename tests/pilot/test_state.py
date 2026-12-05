@@ -161,6 +161,8 @@ def test_tick_regex_matches_pilot_prompt():
     assert state._TICK.search("claude -p /pilot picked: #1 a --model sonnet")
     assert state._TICK.search("claude -p /autopilot picked: none")
     assert not state._TICK.search("claude -p /next")
+    assert state._is_tick(["claude", "-p", "/pilot picked: #8 b", "--model", "haiku"])
+    assert not state._is_tick(["/usr/bin/zsh", "-c", 'ps -ef | grep "claude -p /pilot"'])
 
 
 TRAIN = """## #1 Base

@@ -89,6 +89,13 @@ def clear_slots(root: Path) -> None:
     (a / "picked.json").unlink(missing_ok=True)
 
 
+def _done_any(root: Path, ids: list[str], today: str) -> bool:
+    """True when any picked step is now `[x]` in todo.md."""
+    if not ids or not (root / "todo.md").is_file():
+        return False
+    return any(s.id in ids and s.status == "x" for it in parse((root / "todo.md").read_text(), today, root=root) for s in it.steps)
+
+
 def _stop_real(cfg: Config) -> bool:
     """Port of stop_real (:125): STOP file, or branch neither autopilot/* nor the recorded one."""
     a = cfg.root / ".autopilot"
@@ -382,7 +389,7 @@ def pass_once(cfg: Config, harness: Harness, sink: Sink, mem: LoopMemory | None 
             sink.event("idle: tick said STOP but no STOP file; treated as blocked")
             mem.laststop = True
         return "IDLE"
-    if "AUTOPILOT: WORKED" in res.out:
+    if "AUTOPILOT: WORKED" in res.out or _done_any(root, pk, today):  # a tick that ends a step without the sentinel still worked
         mem.lastpk, mem.pkn, mem.laststop = "", 0, False
         return "WORKED"
     why_idle(mem, root, sink, res.raw, res.out, pks)

@@ -309,3 +309,12 @@ def test_ui_edit_wake_and_edits(srv):
     assert (srv.root / ".autopilot/WAKE").exists()
     (srv.root / ".autopilot/edits-result.jsonl").write_text("".join(f'{{"n":{i}}}\n' for i in range(1, 7)))
     assert [r["n"] for r in json.loads(srv("GET", f"/edits?key={KEY}")[1])] == [2, 3, 4, 5, 6]
+
+
+def test_hubline_loop_sleeping_with_queue_is_not_tick_running(fx, monkeypatch):
+    # trainzit 2026-12-04: loop napping after a tick, #8 b queued; statusline said "tick running"
+    monkeypatch.setattr(statemod, "_tick_pid", lambda: None)
+    _slots(fx, [])
+    o = fx()
+    assert "tick running" not in o
+    assert o.startswith("● between ticks · next: #1 a · 5h 62%")

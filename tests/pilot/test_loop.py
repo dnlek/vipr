@@ -176,3 +176,13 @@ def test_broken_sensor_does_not_stop_tick(repo, tmp_path, monkeypatch):
     h = Fake(repo)
     assert pass_once(Config(root=repo), h, Events()) == "WORKED"
     assert h.prompts == ["/pilot picked: #1 a"]
+
+
+def test_tick_that_finishes_its_step_without_sentinel_is_worked(repo):
+    # trainzit 2026-12-04: tick ended `- → next: b …` with #8 a done; loop read IDLE and slept 15 min
+    def finish():
+        (repo / "todo.md").write_text(TODO.replace("a. [ ]", "a. [x]"))
+
+    h = Fake(repo, out="- → next: b Several trains", during=finish)
+    assert pass_once(Config(root=repo), h, Events()) == "WORKED"
+    assert pass_once(Config(root=repo), Fake(repo, out="- → next: nothing"), Events()) == "IDLE"  # nothing picked → still idle
