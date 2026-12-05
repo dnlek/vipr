@@ -22,6 +22,7 @@ class Item:
     id: int
     title: str
     steps: list[Step] = field(default_factory=list)
+    status: str = ""  # item line's checkbox ("x", " ") or "" for a ## header
 
 
 _STEP_A = re.compile(r"^[ \t]*([a-z][0-9]*)\. \[(.)\] (.*)$")
@@ -30,6 +31,7 @@ _ITEM_NUM = re.compile(r"^[0-9]+[a-z]*\. \[.\] \*\*(#[0-9]+)")
 _ITEM_HDR = re.compile(r"^##+ [^#]*(#[0-9]+)")
 _NEEDS = re.compile(r"needs [^;)]*")
 _NEEDS_TOKEN = re.compile("^[a-z][0-9]*((\u2013|-)[a-z][0-9]*)?$")
+_ITEM_REF = re.compile(r"^#[0-9]+$")
 _PRECOND = re.compile(
     r"top[- ]?ups?|tops up|precondition|first, stop if|stop if (lower|less|below|not)"
     r"|only (after|once|when)|requires? "
@@ -37,22 +39,54 @@ _PRECOND = re.compile(
 _APPROVED = re.compile(r"approved [^:;)]*: [^;)]*")
 
 
+def _meta(tx: str) -> str:
+    """Leading parenthesis groups right after "**name**" (balanced), joined with "; "."""
+    m = re.match(r"\*\*.*?\*\*", tx)
+    r = tx[m.end() :] if m else tx
+    out: list[str] = []
+    while True:
+        r = r.lstrip(" \t")
+        if not r.startswith("("):
+            break
+        d = 0
+        for i, c in enumerate(r):
+            d += (c == "(") - (c == ")")
+            if d == 0:
+                out.append(r[1:i])
+                r = r[i + 1 :]
+                break
+        else:
+            out.append(r[1:])
+            break
+    return "; ".join(out)
+
+
 def _needs(tx: str, seen: set[str]) -> tuple[list[str], str]:
-    """(letters, free text): letters from "needs <list>", else [] and the free text."""
-    m = _NEEDS.search(tx)
+    """(needs, free text) from "needs <list>" in the step's meta parenthesis only.
+    Entries: bare letters, "#N" (whole item), "#N x" (step of item N)."""
+    m = _NEEDS.search(_meta(tx))
     if not m:
         return [], ""
-    t = m.group(0)[6:].rstrip(" \t")
-    t = re.sub(r",| and ", " ", t)
-    toks = re.split(r"[ \t]+", t)
-    if not t.strip(" \t") or any(a and not _NEEDS_TOKEN.match(a) for a in toks):
+    t = re.sub(r"\(.*", "", m.group(0)[6:]).rstrip(" \t")
+    toks: list[str] = []
+    for part in re.split(r",| and ", t):
+        ws = part.split()
+        i = 0
+        while i < len(ws):
+            w = ws[i]
+            if _ITEM_REF.match(w) and i + 1 < len(ws) and _NEEDS_TOKEN.match(ws[i + 1]):
+                toks.append(f"{w} {ws[i + 1]}")
+                i += 1
+            else:
+                toks.append(w)
+            i += 1
+    ok = [_ITEM_REF.match(a.split(" ")[0]) or _NEEDS_TOKEN.match(a) for a in toks]
+    if not toks or not all(ok):
         return [], re.sub(r" +", " ", t.lstrip(" \t"))
     ks = sorted(seen)
     out: list[str] = []
     for a in toks:
-        if not a:
-            continue
-        r = re.search("\u2013|-", a)
+        r = re.search("\u2013|-", a) if not a.startswith("#") else None
         if r:
             lo, hi = a[: r.start()], a[r.end() :]
             out += [k for k in ks if lo <= k <= hi]
@@ -131,7 +165,8 @@ def parse(text: str, today: str, *, root: Path | None = None) -> list[Item]:
             close()
             t = re.match(r"^[0-9]+[a-z]*\. \[.\] \*\*(.*?)\*\*", line)
             title = t.group(1) if t else line.lstrip("#").strip()
-            cur = Item(int(m.group(1)[1:]), title)
+            im = re.match(r"^[0-9]+[a-z]*\. \[(.)\]", line)
+            cur = Item(int(m.group(1)[1:]), title, status=im.group(1) if im else "")
             items.append(cur)
             seen = set()
             continue

@@ -374,9 +374,10 @@ def starved(root: Path, state: dict) -> list[str]:
             if why.startswith(("waits on", "not before", "inline")):
                 continue
             k = b["id"].split(" ")
-            kind = "retry" if why == "failed review" else "approve" if why.startswith("gated") else "unblock"
+            kind = "retry" if why == "failed review" else "approve" if why.startswith("gated") and not why.startswith("gated (needs:") else "unblock"
+            nm = f"{b['name']}: {why}" if why.startswith("gated (needs:") else b["name"]  # Accept can't fix a missing dep: the why is the question
             n = sum(1 for x in blocked if x["id"].split(" ")[0] == k[0] and x["why"] == "waits on " + (k[1] if len(k) > 1 else ""))
-            cand.append((b["id"], b["name"], kind, n))
+            cand.append((b["id"], nm, kind, n))
     except (KeyError, TypeError, AttributeError):
         return []
     cand.sort(key=lambda c: (-c[3], 1 if c[2] == "retry" else 0))

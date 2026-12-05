@@ -121,3 +121,9 @@ def test_extra_tools_appended_after_allow_txt(env):
     argv = ClaudeHarness("haiku", root).argv("p", 1.5, ["mcp__x", "mcp__y"])
     allowed = argv[argv.index("--allowedTools") + 1]
     assert allowed.endswith("Bash(just *) mcp__x mcp__y")
+
+
+def test_base_allows_tick_bookkeeping_tools(tmp_path):
+    tools = ClaudeHarness("haiku", tmp_path).tools()
+    assert "Bash(chmod *)" in tools
+    assert "Bash(echo *)" in tools

@@ -262,3 +262,63 @@ def test_pass_once_idle_runs_why_idle(repo):
     mem = LoopMemory()
     pass_once(Config(root=repo), Fake(repo, "AUTOPILOT: IDLE"), Events(), mem)
     assert mem.lastpk != "" or mem.lastwhy.startswith("nothing runnable")
+
+
+def _tick_raw(*cmds):
+    import json
+
+    den = [{"tool_name": "Bash", "tool_input": {"command": c}} for c in cmds]
+    return json.dumps({"type": "system"}) + "\n" + json.dumps({"type": "result", "result": "need Bash approval", "permission_denials": den}) + "\n"
+
+
+LOGCMD = 'echo "$(date -Iseconds) tick ..." >> .autopilot/log.md && tail -3 .autopilot/log.md'
+CHMOD = "chmod +x hello.sh && ./hello.sh | grep -qx hello && echo TEST_PASS"
+
+
+def test_denials_json_gate_rules_from_commands(root):
+    mem, ev = LoopMemory(), Events()
+    idle(root, mem, ev, _tick_raw(CHMOD, LOGCMD), "need Bash approval", "#1 a")
+    g = gate(root, "1-a.md")
+    assert "Bash(./hello.sh *)" in g
+    assert "Bash(chmod *)" not in g and "Bash(echo *)" not in g  # in allow.base: dropped
+    assert "`hello" not in g and "Bash(hello" not in g
+    assert "Bash(./hello.sh *)" in whyidle_text(root)
+
+
+def test_denials_json_allowed_subcommands_dropped(root):
+    (root / ".claude").mkdir()
+    (root / ".claude" / "settings.json").write_text('{"permissions":{"allow":["Bash(./hello.sh *)","Bash(uv run *)"]}}')
+    idle(root, LoopMemory(), Events(), _tick_raw("chmod +x a && ./hello.sh x && uv run foo"), "x", "#1 a")
+    g = gate(root, "1-a.md")
+    assert "Bash(chmod *)" in g and "Bash(./hello.sh *)" not in g and "Bash(uv *)" not in g
+
+
+def test_denials_only_own_bookkeeping_no_packet_pk_none(root):
+    ev = Events()
+    idle(root, LoopMemory(), ev, _tick_raw(LOGCMD), "need Bash approval", "none")
+    assert gate(root, "none.md") is None and not list((root / ".autopilot" / "gates").glob("*"))
+    assert "step none" not in whyidle_text(root)
+    assert sum("tick denied own command" in ln for ln in ev.lines) == 1
+
+
+def test_empty_denials_skip_prose_fallback(root):
+    # smoke2 2026-12-04: permission_denials [] but the text mentioned a denied `head` -> false permission reason
+    idle(root, LoopMemory(), Events(), _tick_raw(), "earlier: permission denied: `head -c 600 x` (needs approval)", "none")
+    assert "head" not in whyidle_text(root)
+
+
+def test_starved_reraised_after_reask_sec_when_unchanged(root):
+    mem, ev = LoopMemory(), Events()
+    starved(root, mem, ev, "1 a")
+    starved(root, mem, ev, "1 a")
+    assert len(ev.lines) == 1  # unchanged, within REASK_SEC
+    os.utime(root / ".autopilot" / "starved.ts", (1, 1))
+    starved(root, mem, ev, "1 a")
+    assert len(ev.lines) == 2
+
+
+def test_idle_no_packets_names_blocked_step(root):
+    (root / "todo.md").write_text("## #2 T\n   a. [ ] **A** (S; sonnet; needs approval): go\n   b. [ ] **B** (S; sonnet; needs a): go\n")
+    mem, ev = LoopMemory(), Events()
+    idle(root, mem, ev, "", "AUTOPILOT: IDLE", "none")
+    assert "nothing runnable: #2 a gated" in whyidle_text(root)

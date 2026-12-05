@@ -185,8 +185,8 @@ def hubline(root: Path, now: int, *, st: dict | None = None, alive: bool | None 
         if blocked:
             whys = sorted(b["why"] for b in blocked)
             groups = [(w, whys.count(w)) for w in sorted(set(whys))]
-            hints = sorted({"/approve" if w.startswith("gated") else "/unblock" for w in whys})
-            out += link(f"⛔ {len(blocked)} blocked: {' · '.join(f'{n} {w}' for w, n in groups)} → {' · '.join(hints)}", "blocked")
+            hints = sorted({"/approve" if w.startswith("gated") else "/unblock" for w in whys if not w.startswith("waits on")})
+            out += link(f"⛔ {len(blocked)} blocked: {' · '.join(f'{n} {w}' for w, n in groups)}{' → ' + ' · '.join(hints) if hints else ''}", "blocked")
         return out
 
     sp = _FRAMES[now % len(_FRAMES)]
@@ -212,7 +212,7 @@ def hubline(root: Path, now: int, *, st: dict | None = None, alive: bool | None 
         r = r or w
         if not r:
             return _paint("g", f"● idle · 0 open · {u}{x}") + hint()
-        f = "" if not (blocked and blocked[0].get("why")) else "/approve" if r.startswith("gated") else "/unblock"
+        f = "" if not (blocked and blocked[0].get("why")) else "/approve" if r.startswith("gated") else "" if r.startswith("waits on") else "/unblock"
         return _paint("g", f"● idle · nothing runnable: {r}{' → ' + f if f else ''}{' · last tick: ' + w if w else ''}") + hint()
     return _paint("r", "■ no loop: run autopilot")
 

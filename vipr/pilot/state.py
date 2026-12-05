@@ -64,13 +64,30 @@ def _cap(env: str, default: int):
     return int(f) if f == int(f) else f
 
 
-def _why(s, step_text: str, meta: str, items_steps, today: str) -> str:
+def _item_done(it) -> bool:
+    if it.status == "x":
+        return True
+    return bool(it.steps) and all(
+        t.status in ("x", "-") or (t.status == "~" and "skipped" in t.text) for t in it.steps
+    )
+
+
+def _why(s, step_text: str, meta: str, items, today: str) -> str:
     if s.status == "~":
         return "failed review"
-    let = s.id.split(" ", 1)[1]
-    have = {t.id.split(" ", 1)[1]: t for t in items_steps}
+    num, let = s.id[1:].split(" ", 1)
+    by_id = {it.id: it for it in items}
+    have = {t.id.split(" ", 1)[1]: t for t in by_id[int(num)].steps}
     for w in s.needs:
-        if w in have and have[w].status != "x" and w != let:
+        if w.startswith("#"):
+            n, _, sl = w[1:].partition(" ")
+            it = by_id.get(int(n))
+            tgt = next((t for t in it.steps if t.id == w), None) if it and sl else None
+            if it is None or (sl and tgt is None):
+                return f"gated (needs: {w} missing)"
+            if (tgt.status != "x") if sl else not _item_done(it):
+                return "waits on " + w
+        elif w in have and have[w].status != "x" and w != let:
             return "waits on " + w
     m = _DATE.search(step_text)
     if m and m.group(3) > today:
@@ -100,7 +117,8 @@ def build_state(root: Path, today: str, now: int) -> dict:
     base = ""
     if todo.is_file():
         text = todo.read_text()
-        for item in parse(text, today, root=root):
+        items = parse(text, today, root=root)
+        for item in items:
             for s in item.steps:
                 if s.status == "-":
                     continue
@@ -112,7 +130,7 @@ def build_state(root: Path, today: str, now: int) -> dict:
                 mm = re.search(r"\([^)]*\)", first)
                 meta = mm.group(0)[1:-1] if mm else ""
                 md = re.sub(r";? *needs.*", "", meta, count=1) if mm else "?"
-                why = _why(s, first, meta, item.steps, today)
+                why = _why(s, first, meta, items, today)
                 if why:
                     blocked.append({"id": s.id, "name": _cl(nm), "why": why})
                 else:

@@ -116,7 +116,22 @@ class LoopMemory:
 
 
 _REAL_CMDS = {"uv", "npm", "npx", "git", "gh", "pytest", "python3", "bash", "curl", "wrangler", "claude"}
+_SPLIT = re.compile(r"&&|;|\|")
 _WIDE = re.compile(r"denied|permission (denied|required)|approval required", re.I)
+
+
+def _denied_cmds(rawt: str) -> list[str] | None:
+    """Bash commands from the tick result's permission_denials (last line carrying the key; [] = nothing denied);
+    None when no line has the key (old or non-JSON output: prose fallback applies).
+    shortcut: non-Bash denials (Edit, Write) are ignored, add when a smoke run shows one."""
+    for ln in reversed(rawt.strip().split("\n")):
+        try:
+            d = json.loads(ln).get("permission_denials")
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(d, list):
+            return [c for x in d if isinstance(x, dict) and x.get("tool_name") == "Bash" and isinstance(c := (x.get("tool_input") or {}).get("command"), str)]
+    return None
 
 
 def _count_gates(a: Path) -> int:
@@ -156,9 +171,27 @@ def why_idle(mem: LoopMemory, root: Path, sink: Sink, raw: Path, out: str, pk: s
         rawt = raw.read_text(errors="replace")
     except OSError:
         rawt = ""
-    m = re.search(r"denied: *([A-Za-z0-9_./-]+)", rawt, re.I)
-    c, nodeny = (m.group(1) if m else ""), False
-    if c and c not in _REAL_CMDS and not shutil.which(c):  # "denied: starved" is prose, not a denial
+    dn0 = _denied_cmds(rawt)
+    structured, dn = dn0 is not None, dn0 or []
+    rules: list[str] = []
+    if dn:  # structured denials beat prose
+        own = [x for x in dn if all(".autopilot/" in p for p in _SPLIT.split(x))]
+        for x in own:
+            sink.event(f"tick denied own command: {x}")
+        for x in dn:
+            if x in own:
+                continue
+            for p in (q.strip() for q in _SPLIT.split(x)):
+                w = p.split(" ")[0] if p else ""
+                if w and not _allowed(root, p, True) and w not in rules:
+                    rules.append(w)
+        if not rules and len(own) < len(dn):  # everything "allowed" yet denied: name the first word
+            rules = [next(x for x in dn if x not in own).split(" ")[0]]
+    m = None if structured else re.search(r"denied: *([A-Za-z0-9_./-]+)", rawt, re.I)
+    c, nodeny = (m.group(1) if m else ""), structured
+    if rules:
+        c, nodeny = ", ".join(rules), False
+    if c and not structured and c not in _REAL_CMDS and not shutil.which(c):  # "denied: starved" is prose, not a denial
         c, nodeny = "", True
     if not c and not nodeny:  # wider net: backticked command-like tokens on denied / permission / approval lines
         d = [ln for ln in (rawt + "\n" + out + "\n").split("\n") if _WIDE.search(ln)]
@@ -171,7 +204,7 @@ def why_idle(mem: LoopMemory, root: Path, sink: Sink, raw: Path, out: str, pk: s
     b = re.sub(r".*Blocked: *", "", bl, count=1) if bl else ""
     if c or (stuck and not b):
         if c:
-            t = f"permission denied: {c} → add Bash({c} *) to .claude/settings.json" if kind == "permission" else f"permission denied: {c}"
+            t = f"permission denied: {c} → add {' '.join(f'Bash({r} *)' for r in rules or [c])} to .claude/settings.json" if kind == "permission" else f"permission denied: {c}"
             if kind == "permission" and _allowed(root, c):
                 t = f"permission denied: {c} (step {sid.removeprefix('#')}, not covered by allow rules)"
         else:
@@ -184,6 +217,8 @@ def why_idle(mem: LoopMemory, root: Path, sink: Sink, raw: Path, out: str, pk: s
         if pk and pk != "none" and (not g.exists() or stale) and not (tl.is_file() and any(done.search(ln) for ln in tl.read_text(errors="replace").split("\n"))):
             (a / "gates").mkdir(parents=True, exist_ok=True)
             ask, ev_ = f"Step {sid} was denied `{c}`: allow it, rewrite the step, or skip?", f"denied `{c}` while running step {sid}"
+            if rules:
+                ev_ += "; rules: " + " ".join(f"Bash({r} *)" for r in rules)
             if kind == "needs user" and b and not stuck:  # no command in the denial text: ask about the Blocked line
                 ask, ev_ = f"Step {sid} was blocked: {b[:120]}: rewrite or skip?", f"blocked while running step {sid}"
             g.write_text(f"---\nkind: {kind}\nstep: {sid}\nask: {ask}\nevidence: {ev_}\nrecommend: allow\napprove-token: approved {datetime.date.today().isoformat()}\n---\n")  # noqa: DTZ011
@@ -192,6 +227,13 @@ def why_idle(mem: LoopMemory, root: Path, sink: Sink, raw: Path, out: str, pk: s
     elif pk == "none":
         gl = a / "gates.later"
         t = f"nothing runnable: {_count_gates(a)} gated, {gl.read_text().count(chr(10)) if gl.exists() else 0} waiting"
+        if not _count_gates(a):  # no packets to point at: name the first blocked step and its why
+            try:
+                bl = build_state(root, datetime.date.today().isoformat(), int(time.time()))["blocked"]  # noqa: DTZ011
+                if bl:
+                    t = f"nothing runnable: {bl[0]['id']} {bl[0]['why']}"
+            except (KeyError, TypeError, OSError):
+                pass
         reask(mem, root, _count_gates(a))
     else:
         return
@@ -224,8 +266,11 @@ def _starved(cfg: Config, mem: LoopMemory, sink: Sink, state: dict) -> None:
     ids = sorted({r[0] for r in rows if r[0].strip()})
     seen_f = a / "starved.seen"
     new = len([i for i in ids if i not in seen_f.read_text().split("\n")]) if seen_f.exists() else 0
-    if st and (new > 0 or not mem.laststarved):
+    ts = a / "starved.ts"
+    again = bool(st) and new == 0 and mem.laststarved == st and (not ts.exists() or time.time() - ts.stat().st_mtime >= int(_env("REASK_SEC", "1800")))
+    if st and (new > 0 or not mem.laststarved or again):  # again: same stuck set, user already answered, re-raise every REASK_SEC
         sink.event(f"starved ({len(st.split('; '))}): {st}")
+        ts.touch()
     seen_f.write_text("".join(i + "\n" for i in ids))
     mem.laststarved = st
 

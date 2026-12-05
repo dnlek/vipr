@@ -295,3 +295,9 @@ def test_due_defaults_and_missing_sensor_file(drepo):
     assert due(drepo, Path("/nonexistent")) == ["code", "ci", "self", "todo", "analytics", "deps"]
     (drepo / ".autopilot" / "config.json").write_text('{"sensors":{"ghost":"daily"}}')
     assert due(drepo, Path("/nonexistent")) == []
+
+
+def test_starved_missing_dep_is_unblock_with_why(root):
+    sv = _sv()
+    sv["blocked"] = [{"id": "#1 m", "name": "M", "why": "gated (needs: #9 missing)"}, {"id": "#1 w", "name": "W", "why": "waits on m"}]
+    assert starved(root, sv) == ["#1 m|M: gated (needs: #9 missing)|unblock|unlocks 1"]

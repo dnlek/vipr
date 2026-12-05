@@ -161,3 +161,53 @@ def test_tick_regex_matches_pilot_prompt():
     assert state._TICK.search("claude -p /pilot picked: #1 a --model sonnet")
     assert state._TICK.search("claude -p /autopilot picked: none")
     assert not state._TICK.search("claude -p /next")
+
+
+TRAIN = """## #1 Base
+- [x] **a. Base** (M; done 2026-12-01)
+## #2 Mid
+   a. [ ] **First** (S; sonnet; needs #1): go
+   d. [ ] **Fourth** (S; sonnet): later
+## #3 Top
+   a. [ ] **A** (S; sonnet): go
+   c. [ ] **C** (S; sonnet; needs a, #2 d): wait
+   e. [x] **E** (S)
+   f. [ ] **F** (S; sonnet; needs e, #2 a): wait
+   g. [ ] **G** (S; sonnet; needs #9): wait
+"""
+
+
+def _st(tmp_path, todo):
+    fixture(tmp_path, todo)
+    g = build_state(tmp_path, "2026-12-04", int(time.time()))
+    return [q["id"] for q in g["queue"]], {b["id"]: b["why"] for b in g["blocked"]}
+
+
+def test_cross_item_needs(tmp_path):
+    queue, why = _st(tmp_path, TRAIN)
+    assert queue == ["#2 a", "#2 d", "#3 a"]
+    assert why == {
+        "#3 c": "waits on a",
+        "#3 f": "waits on #2 a",
+        "#3 g": "gated (needs: #9 missing)",
+    }
+    assert not any("gated (needs:" in w for k, w in why.items() if k != "#3 g")
+
+
+def test_cross_item_step_done(tmp_path):
+    t = TRAIN.replace("a. [ ] **First**", "a. [x] **First**").replace(
+        "a. [ ] **A**", "a. [x] **A**"
+    )
+    queue, why = _st(tmp_path, t)
+    assert why["#3 c"] == "waits on #2 d"
+    assert "#3 f" in queue
+
+
+def test_prose_needs_does_not_gate(tmp_path):
+    t = (
+        "## #1 X\n"
+        "   a. [ ] **Cross-item needs resolve** (M; sonnet): so `needs #1` returns\n"
+        "- [ ] **b. Other** (M; sonnet)\n  so `needs #1` returns\n"
+    )
+    queue, why = _st(tmp_path, t)
+    assert queue == ["#1 a", "#1 b"] and why == {}
