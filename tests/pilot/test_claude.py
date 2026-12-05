@@ -127,3 +127,24 @@ def test_base_allows_tick_bookkeeping_tools(tmp_path):
     tools = ClaudeHarness("haiku", tmp_path).tools()
     assert "Bash(chmod *)" in tools
     assert "Bash(echo *)" in tools
+
+
+def test_tick_that_lingers_after_its_result_is_ended(env, monkeypatch):
+    """claude -p can stay alive after its final result (MCP child); the tick must still end."""
+    tmp, root = env
+    monkeypatch.setattr("vipr.pilot.claude._LINGER", 0.5)
+    def tasks(t):
+        return json.dumps({"type": "system", "subtype": "background_tasks_changed", "tasks": t})
+
+    bg, done = tasks([{"task_id": "a"}]), tasks([])
+    r1 = json.dumps({"type": "result", "result": "agent running"})
+    r2 = json.dumps({"type": "result", "result": "AUTOPILOT: WORKED #1"})
+    (tmp / "stream.jsonl").write_text(f"{bg}\n{r1}\n")
+    (tmp / "bin" / "claude").write_text(
+        f"#!/bin/sh\ncat {tmp}/stream.jsonl\nsleep 1\necho '{done}'\necho '{r2}'\nexec sleep 30\n"
+    )
+    t0 = time.time()
+    res = ClaudeHarness("haiku", root).run("/pilot picked: 1", budget=1, on_event=lambda _: None)
+    assert time.time() - t0 < 10
+    assert res.out == "agent running\nAUTOPILOT: WORKED #1"  # no kill while the agent ran
+    assert res.rc == 0

@@ -6,6 +6,7 @@ import json
 import math
 import re
 import subprocess
+import threading
 import time
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -15,6 +16,9 @@ from .ports import TickResult
 
 # allow.base lives in the skill dir
 SKILL_DIR = Path(__file__).resolve().parents[2] / "claude-workflow" / "skills" / "pilot"
+# claude -p can stay alive after its final result (seen: idle with a playwright-mcp child),
+# which blocked the loop and left the hub on "tick running". Seconds of silence before it is ended.
+_LINGER = 30.0
 
 
 def _jc(v: object) -> str:
@@ -129,8 +133,17 @@ class ClaudeHarness:
             encoding="utf-8",
             errors="replace",
         )
+        bg, timer, ended = False, None, []
+
+        def end() -> None:
+            ended.append(1)
+            p.terminate()
+
         with raw.open("w", encoding="utf-8") as f:
             for line in p.stdout:  # type: ignore[union-attr]
+                if timer:
+                    timer.cancel()
+                    timer = None
                 f.write(line)
                 f.flush()
                 try:
@@ -144,14 +157,23 @@ class ClaudeHarness:
                     self._write("slots.json", slots + "\n")
                 for ln in lines:
                     on_event(ln)
+                if e.get("subtype") == "background_tasks_changed":
+                    bg = bool(e.get("tasks"))
                 if e.get("type") == "result":
                     if e.get("result"):
                         results.append(str(e["result"]))
                     cost = e.get("total_cost_usd", cost)
+                    if not bg:  # final answer given; a process that outlives it by _LINGER is ended
+                        timer = threading.Timer(_LINGER, end)
+                        timer.daemon = True
+                        timer.start()
                 elif e.get("type") == "rate_limit_event":
                     saw_rl = True
                     rl = (e.get("rate_limit_info") or {}).get("unifiedWindows")
+        if timer:
+            timer.cancel()
         rc = p.wait()
+        rc = 0 if ended else rc  # ended by us after its result: not a failed tick
         # shortcut: non-JSON stream lines are skipped; bash's jq over the raw file aborts
         # there. upgrade if a claude build interleaves JSON-breaking output.
         out = "\n".join(results)
