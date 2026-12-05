@@ -211,3 +211,23 @@ def test_prose_needs_does_not_gate(tmp_path):
     )
     queue, why = _st(tmp_path, t)
     assert queue == ["#1 a", "#1 b"] and why == {}
+
+
+def test_git_branch_and_dirty(tmp_path):
+    import subprocess
+
+    def g(*a):
+        subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True)
+
+    g("init", "-q", "-b", "feat/x")
+    (tmp_path / "a.txt").write_text("1")
+    g("add", "a.txt")
+    g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "i")
+    (tmp_path / "a.txt").write_text("2")
+    (tmp_path / ".autopilot").mkdir()
+    (tmp_path / ".autopilot" / "x.json").write_text("{}")
+    assert build_state(tmp_path, "2026-12-01", 0)["git"] == {"branch": "feat/x", "dirty": 1}
+
+
+def test_git_missing_repo(tmp_path):
+    assert build_state(tmp_path, "2026-12-01", 0)["git"] == {"branch": "", "dirty": 0}

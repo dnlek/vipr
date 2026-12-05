@@ -122,6 +122,19 @@ def test_hubline_tick_running_and_elapsed(fx):
     assert not re.search(r" · [0-9]+[ms] · 5h", fx(5000, st=st))
 
 
+def test_hubline_git_branch_and_dirty(fx):
+    _slots(fx, [])
+    st = view.build_state(fx.root, "2026-01-01", 5000)
+    st["tick"] = {"pid": 1, "last": "", "since": 5000 - 192}
+    st["git"] = {"branch": "feat/x", "dirty": 3}
+    assert " · ⎇ feat/x ±3 · 5h 62%" in fx(5000, st=st)
+    st["git"] = {"branch": "feat/x", "dirty": 0}
+    o = fx(5000, st=st)
+    assert "⎇ feat/x · 5h" in o and "±" not in o
+    del st["git"]
+    assert "⎇" not in fx(5000, st=st)
+
+
 def test_hubline_no_loop_and_pid_file(fx, monkeypatch):
     monkeypatch.setattr(view, "_pgrep", lambda: False)
     assert fx().splitlines() == ["■ no loop: run autopilot"]

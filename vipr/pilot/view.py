@@ -148,6 +148,9 @@ def hubline(root: Path, now: int, *, st: dict | None = None, alive: bool | None 
     picked = st.get("picked") or []
     tick = st.get("tick") or {}
     u = f"5h {int(((st.get('usage') or {}).get('five') or {}).get('pct') or 0)}%"
+    g = st.get("git") or {}
+    if g.get("branch"):
+        u = f"⎇ {g['branch']}{' ±' + str(g['dirty']) if g.get('dirty') else ''} · {u}"
     ok = sum(1 for d in st.get("done") or [] if d.get("result") is not None)
     nx = queue[0]["id"] if queue else ""
     x = " ".join(p for p in ((f"✓{ok}" if ok else ""), (f"⏭{nx}" if nx else "")) if p)

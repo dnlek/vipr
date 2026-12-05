@@ -106,6 +106,23 @@ def _why(s, step_text: str, meta: str, items, today: str) -> str:
     return ""
 
 
+def _git_info(root: Path) -> dict:
+    """Branch ("" detached/no repo) and local-change count outside .autopilot; never raises."""
+
+    def run(*a: str) -> str:
+        try:
+            return subprocess.run(
+                ["git", *a], cwd=root, capture_output=True, text=True, timeout=5
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            return ""
+
+    return {
+        "branch": run("branch", "--show-current").strip(),
+        "dirty": len(run("status", "--porcelain", "--", ".", ":!.autopilot").splitlines()),
+    }
+
+
 def build_state(root: Path, today: str, now: int) -> dict:
     """today: date for "not before" gates (STATE_TODAY); now: epoch seconds."""
     a = root / ".autopilot"
@@ -204,4 +221,5 @@ def build_state(root: Path, today: str, now: int) -> dict:
             "week": {"pct": pct(usage, "seven_day", now), "cap": _cap("WEEK_CAP", 85)},
         },
         "log": [x for x in log if x],
+        "git": _git_info(root),
     }

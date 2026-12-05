@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2026-12-04
+- #205 b: `state.build_state` adds `git: {branch, dirty}` (`git branch --show-current`; `git status --porcelain -- . ':!.autopilot'` line count; failures give `{"branch": "", "dirty": 0}`); `view.hubline` prefixes the usage part with `⎇ <branch>` and `±<n>` when dirty (`tick running · 3m12s · ⎇ main ±4 · 5h 62%`); no `git` key shows nothing. Tests: `tests/pilot/test_state.py` (+2), `tests/pilot/test_view.py` (+1).
 - #19 b2: README `## Demo` shows `design/demo/vipr-pilot.gif` (5.3 MB, 3m15s at 1.5×): a `vipr pilot` hub run on a 6-step todo.md with parallel reviews, dependency waits, a needs-user question, a deploy approval and ship questions.
 - #203 f: `allow.base` gains `Bash(vipr pilot sense *)`, `Bash(vipr pilot state *)`, `Bash(timeout *)`, `Bash(head *)` (narrow, approved; not `vipr pilot *`), so ticks run their sensors. `loop._denied_cmds` returns None when no result line has `permission_denials` and `[]` when it is empty; an empty list no longer falls back to prose matching (smoke2 gave a false `permission denied: head`). Tests: `tests/pilot/test_idle.py` (+1).
 - #203 b: `gates.starved` offers kind `unblock` (name `<name>: <why>`) for `gated (needs: #N missing)` instead of Accept; `why_idle` with no gate packets says `nothing runnable: <first blocked id> <why>`; `_starved` re-emits an unchanged set every `REASK_SEC` (`.autopilot/starved.ts`); statusline no longer suggests `/unblock` for `waits on`. Tests: `tests/pilot/test_gates.py`, `tests/pilot/test_idle.py` (+3).
