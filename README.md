@@ -8,6 +8,10 @@ Status: early. The core loop and tool layer are tested (377 tests). Live runs ne
 
 ## Demo
 
+`vipr pilot` working through a small todo.md (sped up 1.5×). Independent steps are reviewed in parallel, dependent steps wait for them, a `needs user` step and a deploy step become questions in the hub, and every step ends `[x]`:
+
+![vipr pilot hub run](design/demo/vipr-pilot.gif)
+
 Offline tool calls, run against this repo (no LLM needed):
 
 ```console
