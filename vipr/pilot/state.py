@@ -96,7 +96,7 @@ def _why(s, step_text: str, meta: str, items, today: str) -> str:
     if m and m.group(3) > today:
         return "not before " + m.group(3)
     if _INLINE.search(meta):
-        return "inline (run /next)"
+        return "inline; retag haiku/sonnet or /next"
     if _HUMAN.search(step_text):
         return "gated (human)"
     if s.precond:
@@ -139,6 +139,9 @@ def build_state(root: Path, today: str, now: int) -> dict:
         text = todo.read_text()
         items = parse(text, today, root=root)
         for item in items:
+            if item.status == " " and not item.steps:
+                why = "no lettered steps (add a. …)"
+                blocked.append({"id": f"#{item.id}", "name": _cl(item.title), "why": why})
             for s in item.steps:
                 if s.status == "-":
                     continue

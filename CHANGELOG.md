@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-05
+- #206 b: `gates._workspace_trusted` reads `~/.claude.json` `projects[<resolved dir>].hasTrustDialogAccepted`; explicit `false` makes `gates.trust_gate` add the line `workspace not trusted: run claude once in <dir> and accept the dialog` to `permgate`, and `view` shows it as the idle reason. Tests: `tests/pilot/test_workspace_trust.py` (4).
+- #206 d: `state._why` returns `inline; retag haiku/sonnet or /next` (was `inline (run /next)`), so the idle line names the step and the fix. Tests: `tests/pilot/test_inline_retag.py`.
+- #206 a: `state.build_state` puts an open item with no lettered steps in `blocked` (why `no lettered steps (add a. …)`), so `hubline`/`status` no longer say `0 open` for it. Tests: `tests/pilot/test_stepless_items.py` (3).
+- #206 c: `vipr pilot sense <name>` appends `(written to .autopilot/sense/<name>.json, not planned: todo.md unchanged)` when it finds N>0; `sense` never writes todo.md (planning is the tick's step 5). Tests: `tests/pilot/test_ci_sense_drop.py`.
+
 ## 2026-12-04
 - #205 c: `loop.pass_once` treats a tick as WORKED when a picked step is now `[x]`, even without the `AUTOPILOT: WORKED` line (the loop no longer naps 15 min after such a tick); `state._is_tick` requires argv0 `claude`, so a shell quoting `claude -p /pilot` is no tick; `view.hubline` shows `● between ticks · next: <id>` instead of `tick running` when the loop sleeps with a queue. Tests: `tests/pilot/test_loop.py`, `test_state.py`, `test_view.py` (+1 each).
 - #205 b: `state.build_state` adds `git: {branch, dirty}` (`git branch --show-current`; `git status --porcelain -- . ':!.autopilot'` line count; failures give `{"branch": "", "dirty": 0}`); `view.hubline` prefixes the usage part with `⎇ <branch>` and `±<n>` when dirty (`tick running · 3m12s · ⎇ main ±4 · 5h 62%`); no `git` key shows nothing. Tests: `tests/pilot/test_state.py` (+2), `tests/pilot/test_view.py` (+1).

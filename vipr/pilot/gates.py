@@ -182,8 +182,31 @@ def perms(root: Path, step_id: str) -> list[str]:
 
 # -- permgate ----------------------------------------------------------------------------------
 
+def _workspace_trusted(root: Path, home: Path | None = None) -> bool:
+    """False only when ~/.claude.json is readable and projects[<root>].hasTrustDialogAccepted is explicitly false.
+    Missing file / entry / key / unreadable JSON -> True (unknown is not evidence; avoids false alarms for never-opened dirs)."""
+    try:
+        d = json.loads(((home or Path.home()) / ".claude.json").read_text())
+        return d["projects"][str(root.resolve())]["hasTrustDialogAccepted"] is not False
+    except (OSError, ValueError, KeyError, TypeError):
+        return True
+
+
+def trust_gate(root: Path, home: Path | None = None) -> str:
+    """Gate line when Claude Code would ignore .claude/settings.json allow rules (untrusted workspace), else ''."""
+    if _workspace_trusted(root, home):
+        return ""
+    return f"workspace not trusted: run claude once in {root.resolve()} and accept the dialog"
+
+
 def permgate(root: Path, today: str, now: int) -> list[str]:
-    """`permgate.sh`: write .autopilot/gates/<N>-<l>.md per queued / failed-review step needing rules; "gated <id>" per new packet."""
+    """`permgate.sh`: write .autopilot/gates/<N>-<l>.md per queued / failed-review step needing rules; "gated <id>" per new packet.
+    An untrusted workspace adds one leading trust line."""
+    tg = trust_gate(root)
+    return ([tg] if tg else []) + _permgate(root, today, now)
+
+
+def _permgate(root: Path, today: str, now: int) -> list[str]:
     if not (root / "todo.md").is_file():
         return []
     try:

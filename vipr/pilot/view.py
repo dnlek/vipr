@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from .gates import trust_gate
 from .loop import _today
 from .state import build_state
 
@@ -214,6 +215,9 @@ def hubline(root: Path, now: int, *, st: dict | None = None, alive: bool | None 
         except OSError:
             line = ""
         w = line.split(" ", 1)[1] if " " in line else line
+        tg = trust_gate(root)
+        if tg:  # allow rules are ignored until trusted: the real reason, not the tick's "permission denied: cd"
+            w = r = tg
         r = r or w
         if not r:
             return _paint("g", f"● idle · 0 open · {u}{x}") + hint()

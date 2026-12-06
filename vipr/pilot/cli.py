@@ -400,7 +400,11 @@ def _upkeep(argv: list[str]) -> int | None:
     root = Path(rest[0] if rest else ".")
     if cmd == "sense":
         try:
-            print(sense(root, SKILL_DIR, name))
+            res = sense(root, SKILL_DIR, name)
+            # sense only writes .autopilot/sense/<name>.json; planning into todo.md is the tick's step 5, so say that
+            if res.startswith("static") and res != "static 0":
+                res += f" (written to .autopilot/sense/{name}.json, not planned: todo.md unchanged)"
+            print(res)
         except (SenseError, OSError, ValueError) as e:
             print(str(e), file=sys.stderr)
             return 1
