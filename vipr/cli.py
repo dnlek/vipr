@@ -215,7 +215,14 @@ def main(argv: list[str] | None = None) -> None:
 
         sys.exit(init_main(argv_list[1:]))
 
-    sys.exit("usage: vipr {init [--yes] [--force],complete,knowledge,learn,pilot,stats,tool} ...")
+    if argv_list and argv_list[0] == "release":
+        from vipr.release import main as release_main
+
+        sys.exit(release_main(argv_list[1:]))
+
+    sys.exit(
+        "usage: vipr {init [--yes] [--force],complete,knowledge,learn,pilot,release,stats,tool} ..."
+    )
 
 
 if __name__ == "__main__":
