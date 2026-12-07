@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from . import claims
 from .todo import Step
 
 _RUN_ID = re.compile(r"#[0-9]+ [a-z][0-9]*")
@@ -40,11 +41,18 @@ def pick(state: dict, steps: dict[str, Step], root: Path) -> list[str]:
             break  # jq errors on a non-match and stops the stream
         st = steps.get(m.group(0))
         used += st.files if st else []
+    # claimed by any session: skip the step itself, and its Files count as used
+    held = {k.removeprefix("#").replace(" ", "-"): k for k in steps}
+    claimed = {held[c.removeprefix("#").replace(" ", "-")] for c in claims.active(root) if c.removeprefix("#").replace(" ", "-") in held}
+    for c in claimed:
+        used += steps[c].files
     out: list[str] = []
     for q in state.get("queue") or []:
         if len(out) >= free:
             break
         qid = q["id"]
+        if qid in claimed:
+            continue
         if (root / ".autopilot" / "gates" / f"{qid.removeprefix('#').replace(' ', '-')}.md").exists():
             continue  # open gate packet -> not retried until cleared
         st = steps.get(qid)

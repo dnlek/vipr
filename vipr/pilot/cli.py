@@ -30,6 +30,8 @@ from .view import board, hubline, lanes, ui
 
 USAGE = """Usage: vipr pilot [hub|loop|init|status|tasks|state|ui|migrate|chat|hubline|board|starved|banner] [options] [project-dir]   (dir defaults to CWD)
        vipr pilot sense <name>|reorder|tidy|gitscan [project-dir]   one-shot helpers (print what the loop would log)
+       vipr pilot claim <id> [--session S]|release <id>|claims [project-dir]   task claims (backend: claims.backend in .autopilot/config.json)
+       vipr pilot commit-own <id> -m MSG [project-dir]   stage only the claimed step's Files: (+ todo.md), refuse on other claims' staged paths, commit
        vipr pilot sched|stack|ci-init [--force]|deliver <id> [project-dir]   picker, stacks, CI workflow, commit packet
 
   init                  create .autopilot/ with defaults
@@ -415,6 +417,88 @@ def _upkeep(argv: list[str]) -> int | None:
     return 0
 
 
+def _claims(argv: list[str]) -> int | None:
+    """`vipr pilot claim <id> [--session S] [dir]` prints claimed|taken; `release <id> [dir]`; `claims [dir]` prints active as JSON."""
+    if not argv or argv[0] not in ("claim", "release", "claims"):
+        return None
+    from . import claims
+
+    cmd, rest = argv[0], argv[1:]
+    session = "cli"
+    if "--session" in rest:
+        i = rest.index("--session")
+        if i + 1 >= len(rest):
+            print("--session needs a value", file=sys.stderr)
+            return 2
+        session = rest[i + 1]
+        rest = rest[:i] + rest[i + 2 :]
+    tid = None
+    if cmd != "claims":
+        if not rest:
+            print(f"usage: vipr pilot {cmd} <id> [project-dir]", file=sys.stderr)
+            return 2
+        tid, rest = rest[0], rest[1:]
+    root = Path(rest[0] if rest else ".")
+    try:
+        if cmd == "claim":
+            print("claimed" if claims.claim(root, tid, session) else "taken")
+            return 0
+        if cmd == "release":
+            claims.release(root, tid)
+            return 0
+        print(json.dumps(claims.active(root), ensure_ascii=False))
+    except (claims.ClaimError, OSError) as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    return 0
+
+
+def _todo_edit(argv: list[str]) -> int | None:
+    """`vipr pilot mark <id> <letter> <status> [dir]` / `add <text-file> [dir]`: locked todo.md writes."""
+    if not argv or argv[0] not in ("mark", "add"):
+        return None
+    from . import todo
+
+    cmd, rest = argv[0], argv[1:]
+    n = 3 if cmd == "mark" else 1
+    if len(rest) < n:
+        print("usage: vipr pilot mark <id> <letter> <status> [dir] | add <text-file> [dir]", file=sys.stderr)
+        return 2
+    root = Path(rest[n] if len(rest) > n else ".")
+    try:
+        if cmd == "mark":
+            if rest[2] not in ("x", " ", "~", "-"):
+                print("status must be one of: x, ' ', ~, -", file=sys.stderr)
+                return 2
+            todo.mark(root, rest[0], rest[1], rest[2])
+        else:
+            todo.append_item(root, Path(rest[0]).read_text())
+    except (KeyError, OSError) as e:
+        print(f"{cmd} failed: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _commit_own(argv: list[str]) -> int | None:
+    """`vipr pilot commit-own <id> -m MSG [dir]`: stage only the claimed step's Files: (+ todo.md), then commit."""
+    if not argv or argv[0] != "commit-own":
+        return None
+    from . import commit
+
+    rest = argv[1:]
+    if "-m" not in rest or rest.index("-m") + 1 >= len(rest) or not rest[:1] or rest[0] == "-m":
+        print("usage: vipr pilot commit-own <id> -m MSG [project-dir]", file=sys.stderr)
+        return 2
+    i = rest.index("-m")
+    tid, msg, rest = rest[0], rest[i + 1], rest[1:i] + rest[i + 2 :]
+    try:
+        commit.commit_own(Path(rest[0] if rest else "."), tid, msg)
+    except (commit.CommitError, OSError) as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    return 0
+
+
 def _release(argv: list[str]) -> int | None:
     """`vipr pilot sched|stack|ci-init [--force]|deliver <id> [project-dir]`; None = not one of these."""
     if not argv or argv[0] not in ("sched", "stack", "ci-init", "deliver"):
@@ -455,6 +539,12 @@ def _release(argv: list[str]) -> int | None:
 
 def main(argv: list[str], *, harness: Harness | None = None, sleep: Callable[[float], None] = time.sleep, **kw) -> int:
     if (rc := _upkeep(argv)) is not None:
+        return rc
+    if (rc := _claims(argv)) is not None:
+        return rc
+    if (rc := _commit_own(argv)) is not None:
+        return rc
+    if (rc := _todo_edit(argv)) is not None:
         return rc
     if (rc := _release(argv)) is not None:
         return rc

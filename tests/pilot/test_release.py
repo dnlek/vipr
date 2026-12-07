@@ -178,3 +178,39 @@ def test_sched_cli_picks_from_piped_state_and_from_own_state(repo, capsys, monke
         monkeypatch.setattr("sys.stdin", fh)
         assert main(["sched", str(repo)]) == 0
     assert capsys.readouterr().out == "#1 b\n"
+
+
+# -- commit-own ----------------------------------------------------------------------------------
+
+
+def _own_repo(repo, monkeypatch):
+    (repo / "todo.md").write_text(
+        "1. [ ] **#9 x**\n   a. [~] **Mine** (S). Files: `a.txt`.\n   b. [~] **Other** (S). Files: `b.txt`, `c.txt`.\n"
+    )
+    (repo / "a.txt").write_text("a\n")
+    (repo / "b.txt").write_text("b\n")
+    git(repo, "add", "todo.md")
+    git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "init")
+    (repo / "todo.md").write_text((repo / "todo.md").read_text() + "\n")
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "t")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "t@t")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "t")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "t@t")
+
+
+def test_commit_own_stages_only_claimed_files(repo, monkeypatch, capsys):
+    _own_repo(repo, monkeypatch)
+    assert main(["claim", "#9 a", str(repo)]) == 0
+    assert main(["commit-own", "#9 a", "-m", "mine", str(repo)]) == 0
+    assert git(repo, "show", "--name-only", "--format=", "HEAD").split() == ["a.txt", "todo.md"]
+    assert "b.txt" in git(repo, "status", "--porcelain")
+
+
+def test_commit_own_refuses_other_claims_staged_path(repo, monkeypatch, capsys):
+    _own_repo(repo, monkeypatch)
+    main(["claim", "#9 a", str(repo)])
+    main(["claim", "#9 b", str(repo)])
+    git(repo, "add", "b.txt")
+    before = git(repo, "rev-parse", "HEAD")
+    assert main(["commit-own", "#9 a", "-m", "mine", str(repo)]) == 1
+    assert git(repo, "rev-parse", "HEAD") == before

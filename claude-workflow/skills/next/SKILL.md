@@ -8,6 +8,7 @@ description: Pick the next open subtask in todo.md and get it done, delegated to
 The orchestrator does not read source code. It reads the step, writes the brief, and checks the result.
 
 1. **Pick.** The argument names an item or step if given; otherwise take the first `[ ]` step (with its needs done) of the first open item in `## Plan`. Read only that item's lines (`grep -n` then a narrow Read).
+   **Claim** before any work: run `vipr pilot claim <id>`. If it prints `taken`, pick the next open step instead and claim that. Release on finish or failure with `vipr pilot release <id>`.
 2. **Route**
    - `inline` in the argument or the step → do it yourself here, then go to 4.
    - The step lacks paths or a test → fill them in todo.md first (as /todo would), then delegate.

@@ -14,3 +14,18 @@ The hub launches with a one-line statusline (`vipr pilot hubline`: working / idl
 Each tick the ready gate (`vipr/pilot/gates.py`, no LLM) emits `ready to test` / `ready to ship` events into the hub: it says what to test and how, then waits for you to type merge / deploy preview / deploy prod (never run for you).
 
 Pipeline view: `autopilot tasks [--watch]` (slots, queue, blocked), `autopilot state` (raw JSON), `autopilot ui [--port N]` (live web view; `hub` starts it and announces the URL).
+
+## Two sessions on one project
+
+Run Claude in two terminals on the same checkout. Each runs `/next`, `/next-batch` or `/todo`.
+
+- Before work, a session runs `vipr pilot claim <id>`. It prints `claimed` (go ahead) or `taken` (another session owns the step: pick the next open step).
+- When done or failed, it runs `vipr pilot release <id>`.
+- `vipr pilot claims` lists active claims as JSON.
+- `vipr pilot mark <id> <letter> <status>` and `vipr pilot add <text-file>` edit todo.md under a lock, so concurrent edits are not lost.
+- `vipr pilot commit-own <id> -m MSG` commits only that step's `Files:`. It refuses if another claim owns a staged path.
+- Backend is `claims.backend` in `.autopilot/config.json`:
+  - `local` (default): one machine; lock files in `.autopilot/claims/`.
+  - `git`: sessions on different machines; a claim is a pushed commit, and a rejected push means another machine won.
+  - `github`: claim = assignee `@me` + label `in-progress` on the item's issue (from `.autopilot/idmap.json`); needs `gh` auth.
+- Caveats: the `git` backend counts any failed push (e.g. offline) as a lost claim. The `github` check-then-edit is not atomic, so two machines can both win at the same moment.

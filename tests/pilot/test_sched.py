@@ -2,6 +2,8 @@
 """pick() on the cases of the former bash sched test."""
 
 
+import os
+
 import pytest
 
 from vipr.pilot.sched import pick
@@ -101,3 +103,13 @@ def test_pick(tmp_path, name, todo, queue, running, p5, p7, gate):
     }
     steps = {s.id: s for it in parse(todo, "2026-12-01", root=tmp_path) for s in it.steps}
     assert pick(state, steps, tmp_path) == EXPECT[name]
+
+
+@pytest.mark.parametrize("claim_name", ["#1 b", "1-b"])
+def test_pick_skips_claimed(tmp_path, claim_name):
+    (tmp_path / "todo.md").write_text(MAIN)
+    (tmp_path / ".autopilot/claims").mkdir(parents=True)
+    (tmp_path / ".autopilot/claims" / f"{claim_name}.json").write_text(f'{{"session": "s", "pid": {os.getpid()}}}')
+    state = {"slots": 4, "queue": [{"id": q} for q in ("#1 b", "#1 a")]}
+    steps = {s.id: s for it in parse(MAIN, "2026-12-01", root=tmp_path) for s in it.steps}
+    assert pick(state, steps, tmp_path) == ["#1 a"]

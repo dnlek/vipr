@@ -1,7 +1,11 @@
 """todo.md parser: port of the former awk parser plus the Files:
 inference of the bash picker."""
 
+import contextlib
+import fcntl
+import os
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -205,3 +209,49 @@ def parse(text: str, today: str, *, root: Path | None = None) -> list[Item]:
                 open_step.text += "\n" + line
     close()
     return items
+
+
+@contextlib.contextmanager
+def _locked(root: Path) -> Iterator[Path]:
+    tl = root / "todo.md"
+    with (root / "todo.md.lock").open("a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        yield tl
+
+
+def _write(tl: Path, text: str) -> None:
+    tmp = tl.with_name(f"{tl.name}.{os.getpid()}.tmp")
+    tmp.write_text(text)
+    tmp.replace(tl)  # atomic: os.replace
+
+
+def mark(root: Path, id: str, letter: str, status: str) -> None:
+    """Set step `letter` of item `id` ("#5" or "5") to status; flock + re-read + atomic replace.
+    Raises KeyError when the step is absent."""
+    num = id.lstrip("#")
+    with _locked(root) as tl:
+        lines = (tl.read_text() if tl.is_file() else "").split("\n")
+        cur = ""
+        for i, line in enumerate(lines):
+            m = _ITEM_NUM.match(line) or _ITEM_HDR.match(line)
+            if m:
+                cur = m.group(1)[1:]
+                continue
+            if cur != num:
+                continue
+            a, b = _STEP_A.match(line), _STEP_B.match(line)
+            if not ((a and a.group(1) == letter) or (b and b.group(2) == letter)):
+                continue
+            lines[i] = re.sub(r"\[.\]", f"[{status}]", line, count=1)
+            _write(tl, "\n".join(lines))
+            return
+    raise KeyError(f"#{num} {letter}")
+
+
+def append_item(root: Path, text: str) -> None:
+    """Append text to todo.md under the lock (newline-terminated)."""
+    with _locked(root) as tl:
+        cur = tl.read_text() if tl.is_file() else ""
+        if cur and not cur.endswith("\n"):
+            cur += "\n"
+        _write(tl, cur + text.rstrip("\n") + "\n")

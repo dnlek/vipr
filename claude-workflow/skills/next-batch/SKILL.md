@@ -11,6 +11,7 @@ Same rules as `/next` (read `~/.claude/skills/next/SKILL.md` steps 2–4 for rou
    - its needs are all `[x]`, and it doesn't need another picked step;
    - its `Files:` share no file with another picked step (same package is fine; same file is not);
    - it isn't `inline`, DB migration, or `[AUDIT]`; those run alone via `/next`.
+   Claim each picked step before briefing it: run `vipr pilot claim <id>`. If it prints `taken`, drop it and pick the next open step that qualifies. Release every claimed step on finish or failure with `vipr pilot release <id>`.
    Fewer than 2 qualify → say why (clash, approval, oversize) and, if `/unblock` could fix it, suggest it; otherwise run `/next` instead.
 2. **Brief** each as in `/next`, but replace the "When done" line with:
    `Do not edit todo.md or CHANGELOG.md. Do not commit. Other agents are editing other files in this tree at the same time: touch only your step's files, and if a test fails in a file you didn't touch, report it, don't fix it.`
