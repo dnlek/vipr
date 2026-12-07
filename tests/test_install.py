@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-TOOLS = ["sh", "git", "mkdir", "dirname", "cat", "env"]
+TOOLS = ["sh", "git", "mkdir", "dirname", "cat", "env", "head"]
 
 
 def _git(*args, cwd=None):
@@ -19,7 +19,14 @@ def env(tmp_path):
     _git("init", "-q", "-b", "main", cwd=src)
     (src / "f").write_text("1")
     _git("add", ".", cwd=src)
-    _git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "i", cwd=src)
+    ident = ["-c", "user.name=t", "-c", "user.email=t@t"]
+    _git(*ident, "commit", "-qm", "i", cwd=src)
+    _git("tag", "v0.1.0", cwd=src)
+    (src / "f").write_text("2")
+    _git(*ident, "commit", "-qam", "r2", cwd=src)
+    _git("tag", "v0.2.0", cwd=src)
+    (src / "f").write_text("3")
+    _git(*ident, "commit", "-qam", "later", cwd=src)
     bare = tmp_path / "bare.git"
     _git("clone", "-q", "--bare", str(src), str(bare))
 
@@ -75,8 +82,41 @@ def test_second_run_pulls(env):
     r = run(env)
     assert r.returncode == 0, r.stderr
     calls = (env["_home"] / "git.log").read_text()
-    assert "pull --ff-only" in calls
+    assert "--tags origin" in calls
+    assert "pull --ff-only" not in calls
     assert "clone" not in calls
+
+
+def _head_file(env):
+    return (env["_home"] / ".local/share/vipr/f").read_text()
+
+
+def test_defaults_to_latest_tag(env):
+    r = run(env)
+    assert r.returncode == 0, r.stderr
+    assert _head_file(env) == "2"  # v0.2.0, not main's tip ("3")
+    assert "vipr install: v0.2.0" in r.stdout
+
+
+def test_ref_main_installs_tip(env):
+    r = run({**env, "VIPR_REF": "main"})
+    assert r.returncode == 0, r.stderr
+    assert _head_file(env) == "3"
+
+
+def test_update_moves_from_tag_to_main_and_back(env):
+    run(env)
+    assert _head_file(env) == "2"
+    run({**env, "VIPR_REF": "main"})
+    assert _head_file(env) == "3"
+    run(env)
+    assert _head_file(env) == "2"
+
+
+def test_ref_tag_pins(env):
+    r = run({**env, "VIPR_REF": "v0.1.0"})
+    assert r.returncode == 0, r.stderr
+    assert _head_file(env) == "1"
 
 
 def test_no_git_exits_1(env):
