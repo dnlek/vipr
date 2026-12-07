@@ -40,7 +40,7 @@ orchestrator/tools/_constants.py  refs=0.03493 kw=0
 
 ## Quick start
 
-Requirements: git. The installer sets up [uv](https://docs.astral.sh/uv/) (and Python 3.11+) for you. Optional: [Ollama](https://ollama.com) (`ollama serve`) for local models and embeddings, the `claude` CLI (detected by `vipr init`, which can then install vipr's Claude Code skills), [gh](https://cli.github.com) logged in (`gh auth login`) for PRs.
+Requirements: git. The installer sets up [uv](https://docs.astral.sh/uv/) (and Python 3.11+) for you. Optional: [Ollama](https://ollama.com) (`ollama serve`) for local models and embeddings, the `claude` CLI (detected by `vipr init`, which can then install vipr's Claude Code skills), [gh](https://cli.github.com) logged in (`gh auth login`) for PRs. Unattended runs need `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`; it uses the subscription quota.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/dnlek/vipr/main/install.sh | sh

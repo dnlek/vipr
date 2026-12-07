@@ -46,6 +46,13 @@ def test_claude_found(env, monkeypatch):
     assert d["llm"]["embed"] == {"provider": "ollama", "model": "nomic-embed-text"}
 
 
+def test_claude_prints_setup_token_hint(env, monkeypatch, capsys):
+    _claude(monkeypatch)
+    vinit.main(["--yes"])
+    out = capsys.readouterr().out
+    assert "claude setup-token" in out and "CLAUDE_CODE_OAUTH_TOKEN" in out
+
+
 def test_openai_key(env, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-123")
     vinit.main(["--yes"])

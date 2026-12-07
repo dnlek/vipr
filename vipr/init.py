@@ -103,6 +103,9 @@ def main(argv: list[str]) -> int:
           + (f" ({config.DEFAULT_EMBED_MODEL} {'pulled' if d['embed_pulled'] else 'not pulled'})"
              if d["ollama"] else ""))
     print(f"{'gh auth':<14}{yn(d['gh'])}")
+    if d["claude"]:
+        print("note: unattended runs need CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token` "
+              "(uses subscription quota).")
     if not d["ollama"]:
         print("note: Ollama is down; retrieval falls back to BM25.")
 
