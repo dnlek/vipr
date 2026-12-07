@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-07
+- #208 d: `install.sh` fetches tags and checks out `VIPR_REF`, else the newest `v*` tag, else `main` (clone and update; `git pull --ff-only` is gone). Tests: `tests/test_install.py`.
+- #208 c: `vipr release <X.Y.Z> [--publish]` (`vipr/release.py` `cut`): refuses on a dirty tree (exit 1), an existing tag (exit 1) or a bad version (exit 2); dry run prints the planned tag and the notes; `--publish` bumps `pyproject.toml` version, commits `release vX.Y.Z`, makes an annotated tag, then `gh release create`. Tests: `tests/test_release.py`.
+- #206 f: `vipr init` prints a note naming `claude setup-token` and `CLAUDE_CODE_OAUTH_TOKEN` (subscription quota, not API credits) when the claude CLI is found; README `Requirements` gets the same line. Tests: `tests/test_init.py`.
+- #208 b: new `vipr/release_notes.py` `notes(repo, prev_tag, new_tag)`: the `+- ` bullets added to CHANGELOG.md since `prev_tag` (all, if none), one `### <date>` block per heading, optional `## <new_tag>` header. Tests: `tests/test_release_notes.py`.
+- #207 i: `claude-workflow/README.md` section "Two sessions on one project": claim/release flow, `taken` handling, lock-safe `mark`/`add`, `commit-own`, the three `claims.backend` options and their caveats. Test: `grep -in "two sessions" claude-workflow/README.md` prints one line. Markdown only, no typecheck.
+- #207 h: `claims.GithubBackend` (`claims.backend: github`): claim = `gh issue edit <n> --add-assignee @me --add-label in-progress` on the item's issue from `.autopilot/idmap.json`, False when another user is assigned; release removes both. Local record in `.autopilot/claims/<id>.json`. Tests: `tests/pilot/test_claims_github.py` (stubbed `gh`).
+
+## 2026-12-06
+- #207 c: `sched.pick` skips steps with an active claim (`claims.active`), and their `Files:` count as used, so overlapping steps are skipped too. Tests: `tests/pilot/test_sched.py` `test_pick_skips_claimed`.
+- #207 d: `claude-workflow/skills/next/SKILL.md` and `next-batch/SKILL.md` run `vipr pilot claim <id>` before work, pick the next step on `taken`, and `vipr pilot release <id>` on finish or failure.
+- #207 e: `todo.mark` and `todo.append_item` edit `todo.md` under `flock` on `todo.md.lock` (temp file + `os.replace`); CLI `vipr pilot mark <id> <letter> <status>` and `vipr pilot add <text-file>`. Tests: `tests/pilot/test_todo_mark.py`.
+- #207 g: `claims.GitBackend` (`claims.backend: git`): claim = `.autopilot/claims/<id>.json` committed, `pull --rebase`, `push`; a rejected push rolls back and returns false. Release = `git rm`, commit, pull, push. Tests: `tests/pilot/test_claims_git.py` (two clones of a bare repo).
+- #207 f: `vipr pilot commit-own <id> -m MSG [dir]` (`vipr/pilot/commit.py` `commit_own`) stages only the step's `Files:` from todo.md plus todo.md, and refuses (exit 1, HEAD unchanged) when a staged path belongs to another active claim. Tests: `tests/pilot/test_release.py`.
+- #207 b: new `vipr/pilot/claims.py` (`claim`, `release`, `active`; backend from `claims.backend` in `.autopilot/config.json`, default `local`, unknown value raises `ClaimError`); `local` claims are `.autopilot/claims/<id>.json` created with `O_CREAT|O_EXCL`, stale when the recorded pid is gone. CLI `vipr pilot claim <id> [--session S]` (prints `claimed`/`taken`), `release <id>`, `claims`. Tests: `tests/test_claims.py`.
+
 ## 2026-12-05
 - #206 b: `gates._workspace_trusted` reads `~/.claude.json` `projects[<resolved dir>].hasTrustDialogAccepted`; explicit `false` makes `gates.trust_gate` add the line `workspace not trusted: run claude once in <dir> and accept the dialog` to `permgate`, and `view` shows it as the idle reason. Tests: `tests/pilot/test_workspace_trust.py` (4).
 - #206 d: `state._why` returns `inline; retag haiku/sonnet or /next` (was `inline (run /next)`), so the idle line names the step and the fix. Tests: `tests/pilot/test_inline_retag.py`.
