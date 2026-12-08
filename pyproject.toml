@@ -1,6 +1,6 @@
 [project]
 name = "vipr"
-version = "0.2.0"
+version = "0.2.1"
 requires-python = ">=3.11"
 dependencies = [
     "pathspec>=1.1.1",
