@@ -1,5 +1,8 @@
 # Changelog
 
+## 2026-12-08
+- release: `vipr release <X.Y.Z> --tag-only` commits the version bump and tags locally, no `gh` call; `--publish` keeps the GitHub release. Tests: `tests/test_release.py`.
+
 ## 2026-12-07
 - #208 d: `install.sh` fetches tags and checks out `VIPR_REF`, else the newest `v*` tag, else `main` (clone and update; `git pull --ff-only` is gone). Tests: `tests/test_install.py`.
 - #208 c: `vipr release <X.Y.Z> [--publish]` (`vipr/release.py` `cut`): refuses on a dirty tree (exit 1), an existing tag (exit 1) or a bad version (exit 2); dry run prints the planned tag and the notes; `--publish` bumps `pyproject.toml` version, commits `release vX.Y.Z`, makes an annotated tag, then `gh release create`. Tests: `tests/test_release.py`.

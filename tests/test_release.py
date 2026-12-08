@@ -54,6 +54,16 @@ def test_real_run(tmp_path, monkeypatch):
     assert "## v0.2.0" in log.read_text()
 
 
+def test_tag_only_makes_tag_without_gh(tmp_path, monkeypatch):
+    repo = mkrepo(tmp_path)
+    monkeypatch.chdir(repo)
+    gh_log = stub_gh(tmp_path, monkeypatch)
+    assert main(["0.2.0", "--tag-only"]) == 0
+    assert git(repo, "tag").strip() == "v0.2.0"
+    assert git(repo, "log", "-1", "--format=%s").strip() == "release v0.2.0"
+    assert not gh_log.exists()
+
+
 def test_dirty_and_bad_version(tmp_path, monkeypatch):
     repo = mkrepo(tmp_path)
     monkeypatch.chdir(repo)
