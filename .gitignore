@@ -11,3 +11,6 @@ node_modules/
 tasks.json
 .env
 .env.local
+
+# archive of finished todo items (not published)
+todo.done.md
