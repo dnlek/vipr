@@ -82,9 +82,15 @@ class GitBackend:
         r = subprocess.run(["git", "-C", str(self.root), *args], capture_output=True)
         return r.returncode == 0
 
+    def _pull(self) -> bool:
+        # explicit remote + branch: no upstream tracking needed (a plain clone or push may lack it)
+        r = subprocess.run(["git", "-C", str(self.root), "rev-parse", "--abbrev-ref", "HEAD"],
+                           capture_output=True, text=True)
+        return r.returncode == 0 and self._git("pull", "--rebase", "origin", r.stdout.strip())
+
     def claim(self, id: str, session: str) -> bool:
         # shortcut: one pull + one push, no retry; upgrade if claim races get common
-        self._git("pull", "--rebase")
+        self._pull()
         p = self.dir / f"{id}.json"
         if p.exists():
             return False
@@ -92,7 +98,7 @@ class GitBackend:
         p.write_text(json.dumps({"session": session, "host": socket.gethostname()}))
         rel = str(p.relative_to(self.root))
         if self._git("add", "--", rel) and self._git("commit", "-m", f"claim {id}", "--", rel):
-            if self._git("pull", "--rebase") and self._git("push", "origin", "HEAD"):
+            if self._pull() and self._git("push", "origin", "HEAD"):
                 return True
             self._git("rebase", "--abort")
             self._git("reset", "--hard", "HEAD~1")
@@ -107,7 +113,7 @@ class GitBackend:
         if self._git("rm", "-q", "-f", "--", rel) and self._git(
             "commit", "-m", f"release {id}", "--", rel
         ):
-            self._git("pull", "--rebase")
+            self._pull()
             self._git("push", "origin", "HEAD")
 
     def active(self) -> dict:

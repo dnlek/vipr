@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2026-12-08
+- fix(claims): `GitBackend` pulls with an explicit `origin <branch>` instead of bare `pull --rebase`, which failed without upstream tracking (CI: 2 git claim tests). Tests pass with and without a global git config.
 - release: `vipr release <X.Y.Z> --tag-only` commits the version bump and tags locally, no `gh` call; `--publish` keeps the GitHub release. Tests: `tests/test_release.py`.
 
 ## 2026-12-07
