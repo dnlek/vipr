@@ -40,6 +40,10 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 _FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 
+# elapsed (e.g. " · 1m2s") is wall-clock: the line is " tick running [· <elapsed>] · 5h 62%"
+_TICK_5H = re.compile(r" tick running( · \S+)? · 5h 62%")
+
+
 @pytest.fixture
 def fx(tmp_path, monkeypatch):
     """Fresh project: 2 open steps + 5h usage 62%; tick/loop probes stubbed (FAKE_TICK / pgrep)."""
@@ -111,7 +115,7 @@ def test_hubline_stop_is_one_line(fx):
 def test_hubline_tick_running_and_elapsed(fx):
     _slots(fx, [])
     o = fx()
-    assert " tick running · 5h 62%" in o
+    assert _TICK_5H.search(o)
     assert o[0] in _FRAMES and o.splitlines()[0][1:].startswith(" tick")
     st = view.build_state(fx.root, "2026-01-01", 5000)
     st["tick"] = {"pid": 1, "last": "", "since": 5000 - 192}
@@ -141,7 +145,7 @@ def test_hubline_no_loop_and_pid_file(fx, monkeypatch):
     (fx.a / "loop.pid").write_text("999999\n")
     assert fx().splitlines() == ["■ no loop: run autopilot"]  # dead pid beats nothing
     (fx.a / "loop.pid").write_text(f"{os.getpid()}\n")
-    assert " tick running · 5h 62%" in fx()
+    assert _TICK_5H.search(fx())
     (fx.a / "STOP").touch()
     assert fx().startswith("■ stopped")
 
