@@ -200,7 +200,7 @@ def edit(id: str, text: str, embed: Embedder | None, by: str, db: str | None = N
 
 
 def ls(kind: str | None = None, db: str | None = None) -> list[dict[str, Any]]:
-    sql = "SELECT id, kind, type, status, uses, wins, source, text FROM knowledge"
+    sql = "SELECT id, kind, type, status, uses, wins, source, scope, text FROM knowledge"
     args: tuple[str, ...] = ()
     if kind:
         sql += " WHERE kind=?"

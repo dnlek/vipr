@@ -153,8 +153,19 @@ def main_knowledge(args: list[str]) -> None:
     a.add_argument("--kind", required=True)
     a.add_argument("--type", required=True, choices=knowledge.TYPES)
     a.add_argument("--scope")
+    a.add_argument("--status", choices=knowledge.STATUSES)
     a.add_argument("--db")
     a.add_argument("files", nargs="+")
+    sh = sub.add_parser("show")
+    sh.add_argument("--kind", required=True)
+    sh.add_argument("--scope")
+    sh.add_argument("--limit", type=int, default=10)
+    sh.add_argument("--query", default="")
+    sh.add_argument("--db")
+    il = sub.add_parser("import-learned")
+    il.add_argument("path")
+    il.add_argument("--scope")
+    il.add_argument("--db")
     rt = sub.add_parser("retire")
     rt.add_argument("id")
     rt.add_argument("--db")
@@ -167,8 +178,42 @@ def main_knowledge(args: list[str]) -> None:
 
         texts = [t for f in ns.files for t in knowledge.split_file(f)]
         ids = knowledge.add(ns.kind, ns.type, texts, ns.files[0], default_embedder(), ns.db,
-                        scope=ns.scope)
+                        status=ns.status, scope=ns.scope)
         print(f"added {len(ids)} {ns.type} item(s) to {ns.kind}")
+        return
+    if ns.cmd == "show":
+        from orchestrator.index import default_embedder
+
+        items, _ = knowledge.search(ns.kind, ns.query, k=ns.limit,
+                                    embed=default_embedder() if ns.query else None,
+                                    db=ns.db, scope=ns.scope)
+        block = knowledge.format_block(items)
+        if block:
+            print(block)
+        return
+    if ns.cmd == "import-learned":
+        import re
+        from pathlib import Path
+
+        from orchestrator.index import default_embedder
+
+        embed = default_embedder()
+        by_kind: dict[str, list[str]] = {}
+        for line in Path(ns.path).read_text(encoding="utf-8").splitlines():
+            # `- [executor] text` or `- executor: text` / `- scout:<name>: text`
+            m = re.match(r"\s*[-*]\s*(?:\[([^\]]+)\]|((?:scout:[^:\s]+|\w+)):)\s*(.+)", line)
+            if not m:
+                continue
+            text = re.sub(r"\s*\(n=\d+[^)]*\)\s*$", "", m.group(3)).strip()
+            if text:
+                by_kind.setdefault(m.group(1) or m.group(2), []).append(text)
+        n = 0
+        for kind, texts in by_kind.items():
+            have = {r["text"] for r in knowledge.ls(kind, ns.db) if r["scope"] in (None, ns.scope)}
+            new = [t for t in dict.fromkeys(texts) if t not in have]
+            n += len(knowledge.add(kind, "rule", new, "learned.md", embed, ns.db,
+                                   status="active", scope=ns.scope))
+        print(f"imported {n} rule(s)")
         return
     if ns.cmd == "retire":
         if knowledge.get(ns.id, ns.db) is None:
