@@ -65,6 +65,26 @@ def _meta(tx: str) -> str:
     return "; ".join(out)
 
 
+_KIND = re.compile(r"(?<![\w\"'-])kind: ?([\w.-]+?)\.?(?:\s|$|[;,)])")
+_SIZE = re.compile(r"(XS|S|M|L|XL)")
+_MODEL = re.compile(r"(haiku|sonnet|opus|agy(:\S+)?)")
+_KIND_TAGS = ("docs", "tests", "security")
+
+
+def step_kind(step: Step) -> str:
+    """Explicit "kind: <word>", else "<size>-<model>[-tags]" from the meta, else "unknown"."""
+    m = _KIND.search(step.text)
+    if m:
+        return m.group(1)
+    parts = [p.strip() for p in _meta(step.text).split(";")]
+    size = next((p for p in parts if _SIZE.fullmatch(p)), "")
+    model = next((p for p in parts if _MODEL.fullmatch(p)), "")
+    if not size or not model:
+        return "unknown"
+    tags = [t for t in _KIND_TAGS if t in parts]
+    return "-".join([size, model.split(":")[0], *tags])
+
+
 def _needs(tx: str, seen: set[str]) -> tuple[list[str], str]:
     """(needs, free text) from "needs <list>" in the step's meta parenthesis only.
     Entries: bare letters, "#N" (whole item), "#N x" (step of item N)."""

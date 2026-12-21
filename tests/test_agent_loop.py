@@ -34,6 +34,42 @@ class TestAgentLoop(unittest.TestCase):
             )
         assert result == final
 
+    def _run_tool(self, call, **kw):
+        responses = iter([json.dumps(call), json.dumps({"summary": "done"})])
+        seen = []
+
+        def chat(history, **_kw):
+            seen.append(history[-1]["content"])
+            return next(responses)
+
+        with (
+            patch("orchestrator.agent_loop.ollama_chat", side_effect=chat),
+            patch("orchestrator.agent_loop.execute_tool", return_value="ran") as ex,
+        ):
+            result = run_agent_loop([{"role": "user", "content": "x"}], self.work_dir, **kw)
+        return result, ex, seen
+
+    def test_tool_outside_allowed_set_not_dispatched(self):
+        result, ex, seen = self._run_tool(
+            {"tool": "run_command", "args": {"command": "ls"}}, tools=["get_code"]
+        )
+        assert result == {"summary": "done"}  # loop continued
+        ex.assert_not_called()
+        assert "run_command" in seen[1] and "get_code" in seen[1]
+
+    def test_tools_none_dispatches_any_tool(self):
+        _, ex, _ = self._run_tool({"tool": "run_command", "args": {"command": "ls"}})
+        ex.assert_called_once()
+
+    def test_apply_patch_limited_to_patch_paths(self):
+        patch_txt = "--- a/foo.py\n+++ b/foo.py\n@@ -1 +1 @@\n-x\n+y\n"
+        call = {"tool": "apply_patch", "args": {"patch": patch_txt}}
+        _, ex, seen = self._run_tool(call, tools=["apply_patch"], patch_paths=["bar.py"])
+        ex.assert_not_called()
+        assert "foo.py" in seen[1]
+        _, ex, _ = self._run_tool(call, tools=["apply_patch"], patch_paths=["foo.py"])
+        ex.assert_called_once()
+
     def test_tool_call_then_final_output(self):
         tool_call = json.dumps({"tool": "get_code", "args": {"path": "foo.py"}})
         final = json.dumps({"edits": [], "summary": "done"})

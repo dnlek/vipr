@@ -14,6 +14,7 @@ after ``AGENT_DUPLICATE_TOOL_STREAK_ABORT`` the loop aborts with ``None``.
 import json
 import logging
 import re
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -100,6 +101,15 @@ def _tool_fingerprint(tool_name: str, tool_args: dict) -> str:
     return f"{tool_name}\0{json.dumps(tool_args, sort_keys=True, default=str)}"
 
 
+def _patch_outside(patch: Any, allowed: Collection[str]) -> list[str]:
+    """Paths in a unified diff that are not in `allowed` (a non-string patch has none)."""
+    from .tools.apply_patch import _paths_from_unified_diff
+
+    if not isinstance(patch, str):
+        return []
+    return [p for p in _paths_from_unified_diff(patch) if p not in allowed]
+
+
 def run_agent_loop(
     messages: list[dict],
     work_dir: Path,
@@ -111,10 +121,15 @@ def run_agent_loop(
     max_tokens: int = 8192,
     role: str | None = None,
     repo_map: str | None = None,
+    tools: Collection[str] | None = None,
+    patch_paths: Collection[str] | None = None,
 ) -> Any:
     """
     Run a tool-use loop over messages until the LLM produces final output or
     max_rounds is reached.
+
+    `tools`: when set, calls to any other tool are not dispatched (the model gets an error).
+    `patch_paths`: when set, apply_patch may only touch these repo-relative paths.
 
     Tool calls are identified by presence of a "tool" key in the parsed JSON.
     Any other parsed JSON dict is treated as the final output.
@@ -260,6 +275,18 @@ def run_agent_loop(
                     "was already run; the full tool output is in your conversation history above. "
                     "Do not repeat this exact call. Use other tools, different paths/args, or "
                     "respond with the final JSON for this phase only."
+                )
+            elif tools is not None and tool_name not in tools:
+                result = (
+                    f"Error: tool {tool_name!r} is not allowed here. "
+                    f"Allowed tools: {', '.join(sorted(tools))}"
+                )
+            elif tool_name == "apply_patch" and patch_paths is not None and (
+                bad := _patch_outside(tool_args.get("patch"), patch_paths)
+            ):
+                result = (
+                    f"Error: patch touches {', '.join(bad)}; "
+                    f"only these files may be edited: {', '.join(sorted(patch_paths))}"
                 )
             elif tool_name == "repo_map" and repo_map and not tool_args.get("keyword"):
                 result = "[orchestrator] repo map already in system message"

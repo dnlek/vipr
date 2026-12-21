@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from vipr.pilot.todo import parse
+from vipr.pilot.todo import parse, step_kind
 
 REPO = Path(__file__).resolve().parents[2]
 T = "2026-12-01"
@@ -19,6 +19,20 @@ def test_both_step_forms_and_status():
     assert a.text == b.text == "**Name** (S; sonnet)"
     s = step("- [x] **b5. X**")
     assert (s.id, s.status, s.text) == ("#1 b5", "x", "**X**")
+
+
+def test_step_kind():
+    k = lambda line: step_kind(step(line))  # noqa: E731
+    assert k("a. [ ] **N** (S; sonnet): x kind: fix y") == "fix"
+    assert k("a. [ ] **N** (S; sonnet): do kind: docs-x.") == "docs-x"
+    assert k("a. [ ] **N** (S; sonnet; needs b; approved 2026-12-10: why)") == "S-sonnet"
+    assert k("a. [ ] **N** (M; haiku; docs; security)") == "M-haiku-docs-security"
+    assert k("a. [ ] **N** (S; agy:gemini-pro; tests)") == "S-agy-tests"
+    assert k("a. [ ] **N** (S; agy)") == "S-agy"
+    assert k("a. [ ] **N** no meta") == "unknown"
+    assert k("a. [ ] **N** (S): only size") == "unknown"
+    assert k('a. [ ] **N** (S; sonnet) pass --kind K and "kind": 1') == "S-sonnet"
+    assert k('a. [ ] **N** pass --kind K and "kind": 1') == "unknown"
 
 
 def test_not_steps():
