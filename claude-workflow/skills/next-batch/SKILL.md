@@ -16,6 +16,7 @@ Same rules as `/next` (read `~/.claude/skills/next/SKILL.md` steps 2–4 for rou
 2. **Brief** each as in `/next`, but replace the "When done" line with:
    `Do not edit todo.md or CHANGELOG.md. Do not commit. Other agents are editing other files in this tree at the same time: touch only your step's files, and if a test fails in a file you didn't touch, report it, don't fix it.`
    Send all Agent calls in one message.
+   agy steps start as background Bash calls in that same message.
 3. **Collect.** As each report arrives, note it; don't verify until all are back.
 4. **Verify once**: run every touched package's tests + typecheck (one command each, filtered as in `/next`), then `git diff --stat`. Each agent's files must match its step. A failure goes to the agent that owns the failing file via SendMessage (2-round cap, as in `/next`).
 5. **Record** (you, sequentially): mark each passing step `[x]` in todo.md with its size, date and `Left:` line; add the CHANGELOG entries; failed or review-failed steps get `[~]` + `Blocked:`, and in an autopilot tick are re-planned via `/todo` (split or retry note) without stopping the other steps.

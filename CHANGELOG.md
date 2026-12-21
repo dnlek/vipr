@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-12-21
+- #211 d: `/next` and `/next-batch` run steps tagged `agy` or `agy:<model>` through `vipr pilot agy` in the background, always read the diff, and fall back once to a sonnet code-writer; without an `Agent` tool (inside agy) `/next` does the step itself; `/todo` allows the `agy` tag. Markdown only.
+- #211 e: the pilot skill runs picked steps tagged `agy` the same way, reviews them as usual and logs `model: "agy:<model>"`; `vipr pilot agy` added to `allow.base`. Markdown and allow list only.
+- #209 e: new `vipr/pilot/local.py` `run_local(root, step, kind, model, db)`: runs a step with a local model, then the `[cycle].tools` checks; on failure restores only the step's own files; records the run in harness.db. `run_agent_loop` gains `tools` and `patch_paths` limits (default: none). Not wired yet. Tests: `tests/pilot/test_local.py`, `tests/test_agent_loop.py`.
+- #210 h: `vipr knowledge` gains `add --status`, `show --kind K [--scope S] [--limit N] [--query Q]` and `import-learned <path> [--scope S]` (repeat imports add nothing, per scope); `knowledge.ls` rows include `scope`. Tests: `tests/test_cli_knowledge.py`.
+- #211 c: `vipr pilot agy "<id>" [--model M] [dir]` runs one todo step with agy and prints a JSON result (exit 0 ok, 1 failed, 2 usage or unknown id); below `agy.min_quota_pct` (default 10) of the model's `agy usage` pool nothing is launched. Tests: `tests/pilot/test_agy.py`.
+- #209 a: `todo.step_kind(step)`: explicit `kind: <word>`, else `<size>-<model>` plus docs/tests/security tags from the step's meta, else `unknown`. Tests: `tests/pilot/test_todo.py`.
+- #209 c: new `vipr/pilot/route.py` `route(root, picked, steps, db)` adds `model` and `ladder` to picked entries, ordered by the harness router and never below the step's own tag unless `ladder_floor` is `any`; not wired yet. Tests: `tests/pilot/test_route.py`.
+- #210 a: new `vipr/pilot/decide.py` with `reviewer_model`, `auto_pass` (tags in the step's meta only, not prose) and `yield_update`; not wired yet. Tests: `tests/pilot/test_decide.py`.
+- #211 a: `claude-workflow/install.sh` also links todo, next, commit, debt, skip, what-next and tasks into `${AGENTS_HOME:-~/.agents}/skills` when `agy` is on PATH. Tests: `tests/test_workflow_install.py`.
+- #211 b: new `vipr/pilot/agy.py` `run_agy(root, step, model, timeout)` runs a step with `agy -p` and a command allow list (`agy.allow`, `agy.model` in `.autopilot/config.json`); denied commands, an empty response, a bad exit or bad JSON count as failure even when agy says `SUCCESS`. Tests: `tests/pilot/test_agy.py`.
+- #206 e: `ClaudeHarness` writes `.autopilot/usage.json` as each `rate_limit_event` arrives instead of after the tick, so the reading is current mid-tick and survives a killed tick. Tests: `tests/pilot/test_claude.py`.
+- #209 b: new `vipr/pilot/bridge.py` `sync(root, db)` copies new `.autopilot/outcomes.jsonl` lines into harness.db (`calls`, `outcomes`), tracking a byte offset in `.autopilot/outcomes.offset`; not wired into the loop yet. Tests: `tests/pilot/test_bridge.py`.
+
 ## 2026-12-08
 - test(view): hubline tick assertions accept the wall-clock elapsed (`· 1m2s`); they failed on CI only (main push run for v0.2.1).
 - fix(claims): `GitBackend` pulls with an explicit `origin <branch>` instead of bare `pull --rebase`, which failed without upstream tracking (CI: 2 git claim tests). Tests pass with and without a global git config.

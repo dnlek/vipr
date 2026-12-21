@@ -18,6 +18,7 @@ Bash(tail *)
 Bash(cat *)
 Bash(vipr pilot sense *)
 Bash(vipr pilot state *)
+Bash(vipr pilot agy *)
 Bash(timeout *)
 Bash(head *)
 Artifact

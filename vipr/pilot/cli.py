@@ -31,6 +31,7 @@ from .view import board, hubline, lanes, ui
 USAGE = """Usage: vipr pilot [hub|loop|init|status|tasks|state|ui|migrate|chat|hubline|board|starved|banner] [options] [project-dir]   (dir defaults to CWD)
        vipr pilot sense <name>|reorder|tidy|gitscan [project-dir]   one-shot helpers (print what the loop would log)
        vipr pilot claim <id> [--session S]|release <id>|claims [project-dir]   task claims (backend: claims.backend in .autopilot/config.json)
+       vipr pilot agy "<id>" [--model M] [project-dir]   run one todo step with `agy -p` (skipped under agy.min_quota_pct, default 10)
        vipr pilot commit-own <id> -m MSG [project-dir]   stage only the claimed step's Files: (+ todo.md), refuse on other claims' staged paths, commit
        vipr pilot sched|stack|ci-init [--force]|deliver <id> [project-dir]   picker, stacks, CI workflow, commit packet
 
@@ -453,6 +454,50 @@ def _claims(argv: list[str]) -> int | None:
     return 0
 
 
+def _agy(argv: list[str]) -> int | None:
+    """`vipr pilot agy <id> [--model M] [dir]` runs the step with `agy -p`, prints the result as JSON; exit 0 ok, 1 failed, 2 usage/unknown id."""
+    if not argv or argv[0] != "agy":
+        return None
+    from . import agy
+    from .todo import parse as _parse
+
+    rest, model = argv[1:], None
+    if "--model" in rest:
+        i = rest.index("--model")
+        if i + 1 >= len(rest):
+            print("--model needs a value", file=sys.stderr)
+            return 2
+        model = rest[i + 1]
+        rest = rest[:i] + rest[i + 2 :]
+    if not rest:
+        print('usage: vipr pilot agy "<id>" [--model M] [project-dir]', file=sys.stderr)
+        return 2
+    tid, root = rest[0], Path(rest[1] if len(rest) > 1 else ".")
+    try:
+        items = _parse((root / "todo.md").read_text(), _today(), root=root)
+    except OSError as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    step = next((s for it in items for s in it.steps if s.id == tid), None)
+    if step is None:
+        print(f"unknown step {tid}", file=sys.stderr)
+        return 2
+    cfg = agy._cfg(root)
+    model = model or cfg.get("model") or agy._MODEL
+    try:
+        floor = int(cfg.get("min_quota_pct", 10))
+    except (TypeError, ValueError):
+        floor = 10
+    left = agy.quota(model)
+    if left is not None and left < floor:
+        res = {"ok": False, "model": model, "report": "", "denied": [],
+               "tokens_in": 0, "tokens_out": 0, "error": f"quota {left}%"}
+    else:
+        res = agy.run_agy(root, step.text, model)
+    print(json.dumps(res, ensure_ascii=False))
+    return 0 if res["ok"] else 1
+
+
 def _todo_edit(argv: list[str]) -> int | None:
     """`vipr pilot mark <id> <letter> <status> [dir]` / `add <text-file> [dir]`: locked todo.md writes."""
     if not argv or argv[0] not in ("mark", "add"):
@@ -541,6 +586,8 @@ def main(argv: list[str], *, harness: Harness | None = None, sleep: Callable[[fl
     if (rc := _upkeep(argv)) is not None:
         return rc
     if (rc := _claims(argv)) is not None:
+        return rc
+    if (rc := _agy(argv)) is not None:
         return rc
     if (rc := _commit_own(argv)) is not None:
         return rc

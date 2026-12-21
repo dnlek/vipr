@@ -9,6 +9,11 @@ link() { # src dst
 }
 for s in "$here"/skills/*/; do link "${s%/}" "$dest/skills/$(basename "$s")"; done
 for a in "$here"/agents/*.md; do link "$a" "$dest/agents/$(basename "$a")"; done
+# agy (Antigravity CLI): link the subagent-free skills into its skills dir; no agy -> nothing
+if command -v agy >/dev/null 2>&1; then
+  agy_dest=${AGENTS_HOME:-$HOME/.agents}/skills; mkdir -p "$agy_dest"
+  for s in todo next commit debt skip what-next tasks; do link "$here/skills/$s" "$agy_dest/$s"; done
+fi
 # `autopilot` = `vipr pilot` (the old bash driver is gone); replace an old symlink with a wrapper
 rm -f "$HOME/.local/bin/autopilot"
 printf '#!/usr/bin/env bash\nexec vipr pilot "$@"\n' > "$HOME/.local/bin/autopilot"
