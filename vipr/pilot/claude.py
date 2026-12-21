@@ -122,7 +122,7 @@ class ClaudeHarness:
         self._ap.mkdir(parents=True, exist_ok=True)
         raw = self._ap / "last-tick.jsonl"
         b5, b7 = self._pct("five_hour"), self._pct("seven_day")
-        tr, rl, saw_rl, results, cost = _Tracker(), None, False, [], None
+        tr, results, cost = _Tracker(), [], None
         # stderr merged like `2>&1`; non-JSON lines are skipped (jq fromjson?)
         p = subprocess.Popen(
             self.argv(prompt, budget, extra_tools),
@@ -168,8 +168,9 @@ class ClaudeHarness:
                         timer.daemon = True
                         timer.start()
                 elif e.get("type") == "rate_limit_event":
-                    saw_rl = True
                     rl = (e.get("rate_limit_info") or {}).get("unifiedWindows")
+                    # usage.json = this event's windows ("null" if absent), on arrival
+                    self._write("usage.json", _jc(rl) + "\n")
         if timer:
             timer.cancel()
         rc = p.wait()
@@ -177,9 +178,6 @@ class ClaudeHarness:
         # shortcut: non-JSON stream lines are skipped; bash's jq over the raw file aborts
         # there. upgrade if a claude build interleaves JSON-breaking output.
         out = "\n".join(results)
-        # usage.json = last rate_limit_event's windows (missing -> "null"); none seen -> untouched
-        if saw_rl:
-            self._write("usage.json", _jc(rl) + "\n")
         u5, u7 = self._pct("five_hour"), self._pct("seven_day")
         d5 = u5 if u5 - b5 < 0 else u5 - b5  # window reset mid-tick -> whole new value
         d7 = u7 if u7 - b7 < 0 else u7 - b7

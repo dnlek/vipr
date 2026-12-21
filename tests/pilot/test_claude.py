@@ -148,3 +148,20 @@ def test_tick_that_lingers_after_its_result_is_ended(env, monkeypatch):
     assert time.time() - t0 < 10
     assert res.out == "agent running\nAUTOPILOT: WORKED #1"  # no kill while the agent ran
     assert res.rc == 0
+
+
+def test_usage_written_when_event_arrives_not_at_tick_end(env):
+    """captured 2026-12-03 reading; a tick that dies mid-run must still leave it behind."""
+    tmp, root = env
+    w = {
+        "five_hour": {"utilization": 0.86, "resetsAt": 1796263800, "status": "allowed"},
+        "seven_day": {"utilization": 0.44, "resetsAt": 1796634000, "status": "allowed"},
+    }
+    ev = json.dumps({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": w}})
+    (tmp / "stream.jsonl").write_text(ev + "\n")
+    (tmp / "bin" / "claude").write_text(
+        f"#!/bin/sh\ncat {tmp}/stream.jsonl\nsleep 1\n"
+        f"cp .autopilot/usage.json {tmp}/mid 2>/dev/null\n"
+    )
+    ClaudeHarness("haiku", root).run("x", budget=1, on_event=lambda _: None)
+    assert json.loads((tmp / "mid").read_text()) == w
