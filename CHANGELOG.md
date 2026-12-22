@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2026-12-21
+- #212 a: `test_hubline_*` no longer depend on the host: `state._tick_etimes(pid)` wraps the `ps -o etimes=` call and the view/state fixtures stub it (the stubbed tick pid 123 used to hit a real process). New `test_hubline_tick_elapsed_shown` keeps the elapsed time covered.
 - #211 d: `/next` and `/next-batch` run steps tagged `agy` or `agy:<model>` through `vipr pilot agy` in the background, always read the diff, and fall back once to a sonnet code-writer; without an `Agent` tool (inside agy) `/next` does the step itself; `/todo` allows the `agy` tag. Markdown only.
 - #211 e: the pilot skill runs picked steps tagged `agy` the same way, reviews them as usual and logs `model: "agy:<model>"`; `vipr pilot agy` added to `allow.base`. Markdown and allow list only.
 - #209 e: new `vipr/pilot/local.py` `run_local(root, step, kind, model, db)`: runs a step with a local model, then the `[cycle].tools` checks; on failure restores only the step's own files; records the run in harness.db. `run_agent_loop` gains `tools` and `patch_paths` limits (default: none). Not wired yet. Tests: `tests/pilot/test_local.py`, `tests/test_agent_loop.py`.

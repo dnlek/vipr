@@ -137,6 +137,7 @@ def test_picked_with_live_tick(tmp_path, monkeypatch):
     (stub / "pgrep").write_text("#!/bin/sh\necho 123\n")
     (stub / "pgrep").chmod(0o755)
     monkeypatch.setattr(state, "_tick_pid", lambda: 123)
+    monkeypatch.setattr(state, "_tick_etimes", lambda pid: None)
     got = build_state(tmp_path, "2026-12-01", int(time.time()))
     assert got["picked"] == [{"id": "#1 a", "name": "Runnable", "since": 5}]
     assert got["queue"] == []

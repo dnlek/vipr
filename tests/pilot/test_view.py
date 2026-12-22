@@ -48,6 +48,7 @@ _TICK_5H = re.compile(r" tick running( · \S+)? · 5h 62%")
 def fx(tmp_path, monkeypatch):
     """Fresh project: 2 open steps + 5h usage 62%; tick/loop probes stubbed (FAKE_TICK / pgrep)."""
     monkeypatch.setattr(statemod, "_tick_pid", lambda: 123)
+    monkeypatch.setattr(statemod, "_tick_etimes", lambda pid: None)
     monkeypatch.setattr(view, "_pgrep", lambda: True)
     a = tmp_path / ".autopilot"
     a.mkdir()
@@ -148,6 +149,11 @@ def test_hubline_no_loop_and_pid_file(fx, monkeypatch):
     assert _TICK_5H.search(fx())
     (fx.a / "STOP").touch()
     assert fx().startswith("■ stopped")
+
+
+def test_hubline_tick_elapsed_shown(fx, monkeypatch):
+    monkeypatch.setattr(statemod, "_tick_etimes", lambda pid: 65)
+    assert " tick running · 1m5s · 5h 62%" in fx()
 
 
 def test_hubline_slots_without_tick_is_working(fx, monkeypatch):

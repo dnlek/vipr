@@ -30,6 +30,13 @@ def _is_tick(argv: list[str]) -> bool:
     return Path(argv[0]).name == "claude" and bool(_TICK.search(" ".join(argv).strip()))
 
 
+def _tick_etimes(pid: int) -> int | None:
+    """Seconds the process has been running (ps -o etimes=), None if unknown."""
+    cmd = ["ps", "-o", "etimes=", "-p", str(pid)]
+    et = subprocess.run(cmd, capture_output=True, text=True).stdout.strip()
+    return int(et) if et.isdigit() else None
+
+
 def _tick_pid() -> int | None:
     """Lowest pid whose command line matches a claude tick (pgrep -f ... | head -1)."""
     me = os.getpid()
@@ -198,10 +205,8 @@ def build_state(root: Path, today: str, now: int) -> dict:
             last = (a / "live.log").read_text().rstrip("\n").split("\n")[-1][:120]
         except OSError:
             last = ""
-        et = subprocess.run(
-            ["ps", "-o", "etimes=", "-p", str(pid)], capture_output=True, text=True
-        ).stdout.strip()
-        tick = {"pid": pid, "last": last, "since": now - int(et) if et.isdigit() else None}
+        et = _tick_etimes(pid)
+        tick = {"pid": pid, "last": last, "since": None if et is None else now - et}
     picked = _json(a / "picked.json", []) if pid is not None else []
     usage = _json(a / "usage.json", None)
     try:
