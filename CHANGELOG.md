@@ -1,5 +1,8 @@
 # Changelog
 
+## 2026-12-23
+- workflow: `/deliver deploy` deploys only the package holding the working directory; other packages only when named (`deploy scool`); at a monorepo root with no name it asks; packages committed but not deployed are listed. Markdown only.
+
 ## 2026-12-21
 - #212 a: `test_hubline_*` no longer depend on the host: `state._tick_etimes(pid)` wraps the `ps -o etimes=` call and the view/state fixtures stub it (the stubbed tick pid 123 used to hit a real process). New `test_hubline_tick_elapsed_shown` keeps the elapsed time covered.
 - #211 d: `/next` and `/next-batch` run steps tagged `agy` or `agy:<model>` through `vipr pilot agy` in the background, always read the diff, and fall back once to a sonnet code-writer; without an `Agent` tool (inside agy) `/next` does the step itself; `/todo` allows the `agy` tag. Markdown only.
